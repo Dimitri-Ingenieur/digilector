@@ -8,3 +8,8 @@ dist/
 # work folders and personal settings
 *_digilector/
 digilector.env
+*.wav
+*.mp4
+*.srt
+*.pptx
+*.pdf
