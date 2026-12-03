@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "digilector"
+version = "0.1.1"
+description = "End the silence of the slides: PowerPoint + speaker notes -> narrated lecture video with your own voice and a pointer that follows the talk. Fully local."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = ["python-pptx>=1.0"]
+keywords = ["powerpoint", "pptx", "lecture", "presentation", "video", "tts", "voice-cloning",
+            "local-llm", "offline", "ffmpeg", "e-learning"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: POSIX :: Linux",
+    "Environment :: Console",
+    "Intended Audience :: Education",
+    "Topic :: Education",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+
+[project.scripts]
+digilector = "digilector:main"
+
+[tool.setuptools]
+py-modules = ["digilector"]
