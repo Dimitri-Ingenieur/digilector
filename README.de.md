@@ -309,8 +309,11 @@ und die USA für die Gewichte und deren Ergebnisse aus.
      diffusion_models/longcat-video-avatar/longcat_video_avatar_1.6_bf16.safetensors \
      loras/longcat-video-avatar/longcat_video_avatar_1.6_dmd_lora_bf16.safetensors \
      loras/longcat-video-avatar/longcat_video_avatar_1.6_opsd_lora_bf16.safetensors \
-     audio_encoders/whisper_large_v3_encoder_fp16.safetensors \
-     text_encoders/umt5_xxl_bf16.safetensors vae/wan_2.1_vae.safetensors
+     audio_encoders/whisper_large_v3_encoder_fp16.safetensors
+   hf download Comfy-Org/Wan_2.1_ComfyUI_repackaged --local-dir . \
+     split_files/text_encoders/umt5_xxl_fp16.safetensors split_files/vae/wan_2.1_vae.safetensors
+   mv split_files/text_encoders/umt5_xxl_fp16.safetensors text_encoders/
+   mv split_files/vae/wan_2.1_vae.safetensors vae/
    ```
 
    Text-Encoder und VAE sind die von Wan 2.1. Heißen deine anders, oder nimmst du ein kleineres,
