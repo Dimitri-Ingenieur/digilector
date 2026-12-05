@@ -6,6 +6,7 @@ shown while its notes are spoken (Drama 3 via audilekt, or any other TTS), and t
 is currently being talked about is highlighted (box, spotlight or laser dot). Runs fully local.
 
   digilector deck.pptx [-o deck.mp4] [--pdf export.pdf] [--notes notes.txt]
+  ./digilector.sh --web    the same in the browser (digilector_web.py): upload, settings, download
 
 Speaker text: slide notes (default) or a --notes file with blocks starting with "--- 3" or
 "## Slide 3" (number = slide number in the PPTX, 1-based, hidden slides included).
@@ -97,6 +98,32 @@ def log(*a):
 
 def die(msg):
     sys.exit(f'[digilector] ERROR: {msg}')
+
+
+def progress(total, label):
+    """Counter for parallel work: call it after each finished item, logs every 10th and the last."""
+    lock, done = threading.Lock(), [0]
+
+    def tick():
+        with lock:
+            done[0] += 1
+            n = done[0]
+        if n % 10 == 0 or n == total:
+            log(f'   {label} {n}/{total}')
+    return tick
+
+
+def clock(t):
+    """Position in the video as m:ss (h:mm:ss from one hour)."""
+    t = int(t)
+    return f'{t // 3600}:{t // 60 % 60:02d}:{t % 60:02d}' if t >= 3600 else f'{t // 60}:{t % 60:02d}'
+
+
+def write_atomic(path, text):
+    """Caches are shared (web UI): never leave a half-written file behind."""
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    tmp.write_text(text, encoding='utf-8')
+    tmp.replace(path)
 
 
 def run(cmd, cwd=None, inp=None):
@@ -954,15 +981,11 @@ def synth_all(texts, work):
         return paths
     log(f'   {len(todo)} sentences to synthesize ({len(paths) - len(todo)} cached'
         + (f', {redo} again because of a TTS warning' if redo else '') + ')')
-    lock, done = threading.Lock(), [0]
+    tick = progress(len(todo), 'TTS')
 
     def job(tp):
         tts_one(*tp)
-        with lock:
-            done[0] += 1
-            n = done[0]
-        if n % 10 == 0 or n == len(todo):
-            log(f'   TTS {n}/{len(todo)}')
+        tick()
     srv = ''
     if mode == 'speech':
         srv = E('TTS_SERVER')
@@ -978,30 +1001,35 @@ def synth_all(texts, work):
     with managed('TTS', srv, E('TTS_SERVER_CWD'), speech_up, work):
         if mode == 'speech':
             check_voice()
-        with ThreadPoolExecutor(int(E('TTS_JOBS', '8' if mode == 'speech' else '1'))) as ex:
+        ex = ThreadPoolExecutor(int(E('TTS_JOBS', '8' if mode == 'speech' else '1')))
+        try:
             list(ex.map(job, todo))
+        finally:                     # Ctrl+C or a cancel in the web UI: do not wait for sentences in flight
+            ex.shutdown(wait=False, cancel_futures=True)
         if mode == 'speech' and E('TTS_RELEASE', '1') == '1':
             tts_release()
     return paths
 
 
 def tts_warnings(items, paths, work):
-    """Sentences audilekt had no clean take for (kept in <hash>.warn): a log line each and
-    WORK/tts_warnings.tsv (an old one is deleted if there are none) -> summary for the end of the run."""
+    """Sentences audilekt had no clean take for (kept in <hash>.warn): a log line each with its position
+    in the video and WORK/tts_warnings.tsv (an old one is deleted if there are none) -> summary for the
+    end of the run. Needs the timings (it['start'], it['times'])."""
     rows = []
     for it in items:
         for j, (t, _) in enumerate(it['sents'], 1):
             w = paths[t].with_suffix('.warn')
             if w.exists():
-                rows.append((it['idx'], j, w.read_text(encoding='utf-8').strip().replace('\t', ' '), t))
+                rows.append((it['idx'], j, it['start'] + it['times'][j - 1][0],
+                             w.read_text(encoding='utf-8').strip().replace('\t', ' '), t))
     tsv = work / 'tts_warnings.tsv'
     if not rows:
         tsv.unlink(missing_ok=True)
         return ''
-    for s, j, why, t in rows:
-        log(f'   TTS warning: slide {s}, sentence {j} ({why}): {t[:60]}{"…" if len(t) > 60 else ""}')
-    tsv.write_text('slide\tsentence\twarning\tsentence_text\n'
-                   + ''.join(f'{s}\t{j}\t{why}\t{t}\n' for s, j, why, t in rows), encoding='utf-8')
+    for s, j, at, why, t in rows:
+        log(f'   TTS warning: slide {s}, sentence {j} at {clock(at)} ({why}): {t[:60]}{"…" if len(t) > 60 else ""}')
+    tsv.write_text('slide\tsentence\ttime\twarning\tsentence_text\n'
+                   + ''.join(f'{s}\t{j}\t{at:.2f}\t{why}\t{t}\n' for s, j, at, why, t in rows), encoding='utf-8')
     return (f'   {len(rows)} sentence{"s" * (len(rows) != 1)} with TTS warnings, listen to them: {tsv} '
             '(TTS_RETRY_WARNED=1 synthesizes them again)')
 
@@ -1154,6 +1182,17 @@ def write_srt(cues, path):
 # ---------------------------------------------------------------- main
 
 def main():
+    """Ctrl+C, kill and a cancel in the web UI end the run cleanly: services started by digilector are
+    stopped on the way out, TTS requests still in flight are not waited for."""
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        run_deck()
+    except KeyboardInterrupt:
+        log('interrupted')
+        os._exit(130)
+
+
+def run_deck():
     ap = argparse.ArgumentParser(description='digilector - End the silence of the slides. '
                                              'PPTX + speaker notes -> narrated video with highlighting')
     ap.add_argument('pptx', help='PowerPoint deck (.pptx)')
@@ -1249,12 +1288,14 @@ def main():
             free = (lambda: tts_release(before_llm=True)) if E('TTS', 'speech') == 'speech' else None
             with managed('LLM', srv, E('LLM_SERVER_CWD'), llm_up, work, before_start=free):
                 if LLM_MODEL or llm_ready():
+                    tick = progress(len(miss), 'LLM')
                     for it in miss:
                         r = llm_map(it['idx'], it['els'], [t for t, _ in it['sents']], g,
                                     it['som'] if E('LLM_VISION') == '1' else None)
                         if r is not None:
-                            ckey(it).write_text(json.dumps(r))
+                            write_atomic(ckey(it), json.dumps(r))
                             llm_res[it['idx']] = r
+                        tick()
     for it in items:
         texts = [t for t, _ in it['sents']]
         forced = [f for _, f in it['sents']]
@@ -1290,7 +1331,6 @@ def main():
     if E('TTS', 'speech') == 'speech':
         local_ok(tts_url(), 'TTS')
     paths = synth_all([t for it in items for t, _ in it['sents']], work)
-    warned = tts_warnings(items, paths, work)
     ps, pe, pz = float(E('PAUSE_START', '0.5')), float(E('PAUSE_SENT', '0.35')), float(E('PAUSE_END', '0.8'))
     narration, cues, gt = [], [], 0.0
     lead, hold = float(E('HL_LEAD', '0.15')), float(E('HL_HOLD', '0.3'))
@@ -1309,7 +1349,7 @@ def main():
             audio, times = silence(float(E('EMPTY_DUR', '3.0'))), []
         n = -(-len(audio) // 2 // SPF)
         audio += b'\x00\x00' * (n * SPF - len(audio) // 2)
-        it['nframes'], it['times'], it['dur'] = n, times, n / FPS
+        it['nframes'], it['times'], it['dur'], it['start'] = n, times, n / FPS, gt
         narration.append(audio)
         gt += it['dur']
         segs, prev = [], 0
@@ -1326,6 +1366,7 @@ def main():
             el = it['els'][e - 1]
             it['segs'].append([round(st, 3), round(min(t1 + hold, nx, it['dur']), 3),
                                [int(v) for v in el['box']], el['kind']])
+    warned = tts_warnings(items, paths, work)
     write_tsv(True)
     raw = work / 'narration_raw.wav'
     with wave.open(str(raw), 'wb') as w:
@@ -1360,8 +1401,14 @@ def main():
                   *[E(k) for k in ('STYLE', 'HL_PAD', 'HL_COLOR', 'HL_FILL', 'HL_T', 'SPOT_A', 'DOT_MOVE',
                                    'DOT_SIZE', 'CQ', 'CRF')])
         jobs.append((it['png'], it['segs'], it['nframes'], cdir / f"s{it['idx']:03d}_{key}.mp4", g, venc, dot))
+    tick = progress(len(jobs), 'clips')
+
+    def clip(job):
+        c = render_clip(job)
+        tick()
+        return c
     with ThreadPoolExecutor(int(E('JOBS', '4'))) as ex:
-        clips = list(ex.map(render_clip, jobs))
+        clips = list(ex.map(clip, jobs))
     keep = {c.stem for c in clips}
     for f in cdir.iterdir():
         if f.stem not in keep:

@@ -4,6 +4,7 @@
 # audilekt is not running yet (e.g. as a systemd service), it is started for the TTS stage only.
 #
 #   ./digilector.sh deck.pptx [-o deck.mp4] [--pdf export.pdf] [--notes notes.txt]
+#   ./digilector.sh --web        web interface in the browser (port 8091), same settings
 #
 # Settings: copy digilector.env.example to digilector.env and adjust it (or export the variables).
 set -euo pipefail
@@ -41,4 +42,7 @@ export LLM_SERVER="${LLM_SERVER:-}"
 
 export STYLE="${STYLE:-box}" JOBS="${JOBS:-6}"
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+if [ "${1:-}" = "--web" ]; then
+  exec "${DIGILECTOR_PY:-python3}" "$HERE/digilector_web.py"
+fi
 exec "${DIGILECTOR_PY:-python3}" "$HERE/digilector.py" "$@"

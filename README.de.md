@@ -40,6 +40,8 @@ localhost oder im LAN.
 - **GPU-schonend:** startet TTS- und LLM-Dienst nur bei Bedarf und beendet sie danach; audilekt gibt
   seinen VRAM vor dem LLM-Start und nach der TTS-Phase frei, jede Phase bekommt den ganzen VRAM.
 - **Avatar (optional):** Talking-Head-Video aus der Tonspur einblenden.
+- **Weboberfläche:** Foliensatz im Browser hochladen (auch vom Smartphone), Stimme und Markierung
+  wählen, den Fortschritt verfolgen, das MP4 herunterladen.
 - **Als KI-erzeugt gekennzeichnet:** Jedes Video trägt einen Hinweis in den Metadaten, `AI_LABEL`
   blendet zusätzlich einen sichtbaren ein.
 
@@ -118,6 +120,7 @@ schicken; audilekt nimmt das nur von localhost an oder mit seinem Token (`TTS_AP
 ```bash
 tests/smoke_test.sh            # baut examples/demo_deck.py und rendert es mit Platzhalter-Ton
 tests/speech_test.sh           # der audilekt-Client gegen ein Fake-audilekt und ein Fake-LLM
+tests/web_test.sh              # die Weboberfläche gegen ein Fake-audilekt
 ```
 
 ## Benutzung
@@ -150,6 +153,66 @@ Irgendwo im Satz einfügen; sie gelten ab diesem Satz bis zum nächsten Marker.
 | `[[#4]]` | Element 4 markieren (Nummern aus `DEBUG=1`) |
 | `[[-]]` | nichts markieren |
 | `[[auto]]` | zurück zur automatischen Zuordnung |
+
+## Weboberfläche
+
+Dasselbe im Browser, auch vom Smartphone: Foliensatz hochladen, Stimme und Markierung wählen, den
+Fortschritt verfolgen, das Video ansehen und herunterladen.
+
+```bash
+./digilector.sh --web            # danach http://<dieser Rechner>:8091 öffnen (audilekt hat 8090)
+```
+
+- **Hochladen:** die PPTX mit Sprechernotizen, dazu wahlweise der PDF-Export aus PowerPoint, ein
+  Sprechertext (`.txt`, „--- 3“ je Folie) und ein Avatar-Video. Mehrere Foliensätze auf einmal werden
+  zu mehreren Aufträgen.
+- **Einstellungen:** Stimme (aus `voices/` von audilekt), Markierungsstil und -farbe, Zuordnung,
+  Untertitel, Videoformat; unter „Weitere Einstellungen“ KI-Hinweis, Ecke und Höhe des Avatars,
+  Bildrate, Sprache der Untertitel und Pausen. Die Vorgaben kommen aus `digilector.env`, deine
+  letzte Wahl merkt sich der Browser.
+- **Aufträge:** Es läuft einer nach dem anderen (die GPU), die übrigen warten. Jeder Auftrag zeigt
+  Schritt, Fortschritt und Restzeit und lässt sich abbrechen; „Fortsetzen“ macht dort weiter, wo er
+  stand.
+- **Ergebnis:** auf der Seite abspielen, MP4, Untertitel, Tonspur und Zuordnung (Satz → Element)
+  herunterladen. Sätze, vor denen audilekt gewarnt hat, stehen in einer Liste, jeweils mit einem
+  Sprung an ihre Stelle im Video; „Diese Sätze neu erzeugen“ synthetisiert nur sie neu.
+- **Avatar:** Tonspur herunterladen, daraus den Talking Head erzeugen (z. B. in ComfyUI), dann beim
+  Auftrag „Avatar hinzufügen“: Nur der letzte Schritt wird neu berechnet.
+- **Schnelle Wiederholungen:** „Neu mit den aktuellen Einstellungen“ rendert einen Auftrag mit den
+  Einstellungen im Formular. Sprachausgabe und Zuordnung kommen aus Caches, die alle Aufträge
+  teilen; ein korrigierter Foliensatz kostet so nur die geänderten Sätze.
+
+Aufträge, ihre Dateien und die Caches liegen in `data/` (`WEB_DATA`) und werden nach 30 Tagen
+gelöscht (`WEB_KEEP_DAYS`). Weitere Einstellungen: `WEB_HOST` (`0.0.0.0`), `WEB_PORT` (`8091`),
+`WEB_TITLE`, `WEB_MAX_UPLOAD_MB` (`2048`), siehe `digilector.env.example`.
+
+**Sicherheit:** Es gibt keinen Login, und der Dienst lauscht auf allen Netzwerkschnittstellen.
+Betreibe ihn nur in einem vertrauenswürdigen Netz, oder setze `WEB_HOST=127.0.0.1` und nutze einen
+SSH-Tunnel (`ssh -L 8091:localhost:8091 <rechner>`). Wie bei der Seite von audilekt kann jeder, der
+die Seite öffnen kann, Texte mit den eingerichteten Stimmen sprechen lassen (`voices/` von
+audilekt, `TTS_REF_WAV`); Stimmproben lassen sich nicht hochladen.
+
+**Als Dienst starten:** `~/.config/systemd/user/digilector.service`, Pfad anpassen:
+
+```ini
+[Service]
+ExecStart=/pfad/zu/digilector/digilector.sh --web
+# digilector web beendet einen laufenden Auftrag selbst, nach dem Neustart läuft er weiter
+KillMode=mixed
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now digilector
+loginctl enable-linger "$USER"
+```
+
+Liegt python-pptx in einer conda-Umgebung, gehört deren Python als `DIGILECTOR_PY` in
+`digilector.env`, denn systemd aktiviert keine Umgebung.
 
 ## Einstellungen
 
@@ -202,7 +265,8 @@ AVATAR=avatar.mp4 AVATAR_H=320 AVATAR_POS=br ./digilector.sh vorlesung.pptx
 ```
 
 Nur der letzte Schritt wird neu kodiert. Ein kürzerer Avatar-Clip (z. B. nur die Einleitung)
-verschwindet nach seinem Ende.
+verschwindet nach seinem Ende. In der [Weboberfläche](#weboberfläche) lädt „Tonspur“ die Tonspur
+herunter, „Avatar hinzufügen“ fügt das Video dem Auftrag hinzu.
 
 ## Grenzen
 
@@ -226,6 +290,7 @@ verschwindet nach seinem Ende.
 | `… URL … is not local` | Adresse zeigt ins Internet; lokalen Dienst verwenden |
 | `LibreOffice produced no PDF` | eine andere soffice-Instanz läuft |
 | falsche Markierungen | `mapping.tsv` und Debug-Bilder prüfen, Marker setzen, `LLM_VISION=1` probieren |
+| `digilector: port 8091 on …: Address already in use` | die Weboberfläche läuft schon, oder ein anderes Programm belegt den Port: `WEB_PORT` setzen |
 
 Server-Logs liegen im Arbeitsordner (`tts_server.log`, `llm_server.log`), das Log von Drama 3 in
 `audilekt/data/backend.log`.

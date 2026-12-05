@@ -39,6 +39,8 @@ your own machine and only talks to services on localhost or your LAN.
 - **GPU friendly:** starts the TTS/LLM services on demand and stops them afterwards; audilekt frees
   its VRAM before the LLM starts and after the TTS stage, so each stage gets the full VRAM.
 - **Optional avatar:** overlay a talking-head video generated from the narration.
+- **Web interface:** upload the deck in the browser (also on a phone), choose voice and highlight,
+  follow the progress, download the MP4.
 - **Marked as AI-generated:** every video carries a metadata note; `AI_LABEL` adds a visible one.
 
 ## Purpose and responsible use
@@ -111,6 +113,7 @@ audilekt accepts that only from localhost or with its token (`TTS_API_KEY`).
 ```bash
 tests/smoke_test.sh            # builds examples/demo_deck.py and renders it with dummy audio
 tests/speech_test.sh           # the audilekt client against a fake audilekt and a fake LLM
+tests/web_test.sh              # the web interface against a fake audilekt
 ```
 
 ## Usage
@@ -143,6 +146,64 @@ Put them anywhere in a sentence; they apply from that sentence until the next ma
 | `[[#4]]` | highlight element 4 (numbers from `DEBUG=1`) |
 | `[[-]]` | highlight nothing |
 | `[[auto]]` | back to automatic matching |
+
+## Web interface
+
+The same in the browser, also on a phone: upload a deck, choose voice and highlight, follow the
+progress, watch the video and download it.
+
+```bash
+./digilector.sh --web            # then open http://<this machine>:8091 (audilekt has 8090)
+```
+
+- **Upload:** the PPTX with speaker notes, optionally the PDF export from PowerPoint, a speaker text
+  (`.txt`, "--- 3" per slide) and an avatar video. Several decks at once become several jobs.
+- **Settings:** voice (from audilekt's `voices/`), highlight style and color, matching, subtitles,
+  video format; under "Weitere Einstellungen" the AI note, corner and height of the avatar, frame
+  rate, subtitle language and pauses. The defaults come from `digilector.env`, the browser keeps your
+  last choice.
+- **Jobs:** one runs at a time (the GPU), the others wait. Each job shows its stage, progress and
+  remaining time and can be cancelled; "Fortsetzen" continues where it stopped.
+- **Result:** play it on the page, download the MP4, the subtitles, the narration ("Tonspur") and the
+  mapping (sentence → element). Sentences audilekt warned about are listed with a jump to their
+  position in the video; "Diese Sätze neu erzeugen" synthesizes only them again.
+- **Avatar:** download the narration, make the talking head from it (e.g. in ComfyUI), then
+  "Avatar hinzufügen" on the job: only the last step is computed again.
+- **Fast re-runs:** "Neu mit den aktuellen Einstellungen" renders a job with the settings of the form.
+  Speech and matching come from caches that all jobs share, so a corrected deck only costs the
+  sentences that changed.
+
+Jobs, their files and the caches are kept in `data/` (`WEB_DATA`) and deleted after 30 days
+(`WEB_KEEP_DAYS`). Further settings: `WEB_HOST` (`0.0.0.0`), `WEB_PORT` (`8091`), `WEB_TITLE`,
+`WEB_MAX_UPLOAD_MB` (`2048`), see `digilector.env.example`.
+
+**Security:** there is no login, and the service listens on all network interfaces. Run it in a
+trusted network only, or set `WEB_HOST=127.0.0.1` and use an SSH tunnel
+(`ssh -L 8091:localhost:8091 <machine>`). As on audilekt's own page, everyone who can open it can have
+texts spoken with the voices set up (audilekt's `voices/`, `TTS_REF_WAV`); voice samples cannot be
+uploaded.
+
+**As a service:** `~/.config/systemd/user/digilector.service`, adjust the path:
+
+```ini
+[Service]
+ExecStart=/path/to/digilector/digilector.sh --web
+# digilector web stops a running job itself, the job continues after the restart
+KillMode=mixed
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now digilector
+loginctl enable-linger "$USER"
+```
+
+If python-pptx is installed in a conda environment, set its Python as `DIGILECTOR_PY` in
+`digilector.env`: systemd does not activate the environment.
 
 ## Configuration
 
@@ -195,7 +256,8 @@ AVATAR=avatar.mp4 AVATAR_H=320 AVATAR_POS=br ./digilector.sh lecture.pptx
 ```
 
 Only the final assembly is re-encoded. A shorter avatar clip (e.g. just the intro) disappears when
-it ends.
+it ends. In the [web interface](#web-interface): "Tonspur" downloads the narration, "Avatar
+hinzufügen" adds the video to the job.
 
 ## Limitations
 
@@ -220,6 +282,7 @@ it ends.
 | `… URL … is not local` | the URL points to the internet; use a local service |
 | `LibreOffice produced no PDF` | another soffice instance is running |
 | wrong highlights | check `mapping.tsv` and the debug images, set markers, try `LLM_VISION=1` |
+| `digilector: port 8091 on …: Address already in use` | the web interface runs already, or another program uses the port: set `WEB_PORT` |
 
 Server logs are in the work folder (`tts_server.log`, `llm_server.log`), the log of Drama 3 in
 `audilekt/data/backend.log`.

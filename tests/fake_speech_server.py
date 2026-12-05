@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fake audilekt for tests/speech_test.sh: standard library only, no model, no GPU.
+"""Fake audilekt for tests/speech_test.sh and tests/web_test.sh: standard library only, no model, no GPU.
 
   GET  /health             200 {"status": "healthy", "backend": "off"}
-  GET  /v1/audio/voices    {"voices": ["test"]}
+  GET  /v1/audio/voices    {"voices": ["test"]} (FAKE_VOICES=a,b for others)
   POST /v1/audio/speech    WAV 44.1 kHz mono 16 bit, a tone of len(input) / 14.5 s. "WARNME" in the
-                           text -> X-Audilekt-Warning: zu lang. Rejected with 400 like by audilekt:
+                           text -> X-Audilekt-Warning: zu lang, "SLOWME" -> answers after 60 s.
+                           Rejected with 400 like by audilekt:
                            unknown voice, voice together with references, references without data or
                            text, seed (Drama 3 under SGLang-Omni 0.2.0), response_format other than wav.
                            FAKE_STATUS=503 -> 503 with audilekt's message for a busy GPU.
@@ -21,11 +22,12 @@ import math
 import os
 import sys
 import threading
+import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 RATE, CPS = 44100, 14.5
-VOICES = ['test']
+VOICES = os.environ.get('FAKE_VOICES', 'test').split(',')
 TONE = array.array('h', (round(6000 * math.sin(2 * math.pi * k / 100)) for k in range(100)))  # 441 Hz
 BUSY = 'Das Sprachmodell konnte in 120 s nicht starten: eine Transkription läuft.'
 lock = threading.Lock()
@@ -123,6 +125,8 @@ class Handler(BaseHTTPRequestHandler):
         headers = {'Content-Type': 'audio/wav', 'X-Audilekt-Chunks': '1', 'X-Audilekt-Draws': '1'}
         if 'WARNME' in text:
             headers.update({'X-Audilekt-Draws': '3', 'X-Audilekt-Warning': 'zu lang'})
+        if 'SLOWME' in text:
+            time.sleep(60)
         self.reply(200, wav(len(text) / CPS), headers)
 
 

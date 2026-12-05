@@ -69,6 +69,7 @@ ok()     { echo "ok    $1"; }
 fail()   { echo "FAIL  $1"; FAILED=$((FAILED + 1)); }
 expect() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: expected '$2', got '$3'"; fi; }
 has()    { if grep -qF -- "$2" "$3"; then ok "$1"; else fail "$1: '$2' not in $OUT/$3"; fi; }
+hasre()  { if grep -qE -- "$2" "$3"; then ok "$1"; else fail "$1: /$2/ not in $OUT/$3"; fi; }
 closed() { if port_open "$2"; then fail "$1: port $2 still open"; else ok "$1"; fi; }
 
 # dl NAME [VAR=value ...]: digilector on the demo deck against the fake audilekt, keyword matching,
@@ -128,9 +129,18 @@ expect "6 exactly one VRAM release, after the last sentence" True \
 expect "12 no Authorization header without TTS_API_KEY" True "$(q 'len(c) > 0 and all(x["authorization"] is None for x in c)')"
 
 echo "== 2 warning of audilekt"
-has "2 warning in tts_warnings.tsv" $'2\t3\tzu lang\tThis sentence contains the keyword WARNME' \
-  demo_digilector/tts_warnings.tsv
-has "2 warning in the log" "TTS warning: slide 2, sentence 3 (zu lang): This sentence contains the keyword WARNME" run1.log
+expect "2 warning in tts_warnings.tsv, at its time in the video" True "$(python3 - <<'EOF'
+import re
+rows = [r.split('\t') for r in open('demo_digilector/tts_warnings.tsv', encoding='utf-8').read().splitlines()]
+m = re.search(r'(\d+):(\d+):(\d+),(\d+) --> .*\nThis sentence contains', open('demo.srt', encoding='utf-8').read())
+start = int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) + int(m[4]) / 1000
+print(rows[0] == ['slide', 'sentence', 'time', 'warning', 'sentence_text'] and len(rows) == 2
+      and rows[1][:2] == ['2', '3'] and abs(float(rows[1][2]) - start) < 0.01 and rows[1][3:] ==
+      ['zu lang', 'This sentence contains the keyword WARNME, so the fake audilekt flags it as too long.'])
+EOF
+)"
+hasre "2 warning in the log" \
+  'TTS warning: slide 2, sentence 3 at 0:[0-9]{2} \(zu lang\): This sentence contains the keyword WARNME' run1.log
 expect "2 summary at the end of the run" yes "$(tail -n 1 run1.log | grep -q '1 sentence with TTS warnings' && echo yes)"
 n=0
 for w in demo_digilector/tts/*.warn; do
@@ -142,7 +152,7 @@ echo "== 3 second run, everything from the cache"
 dl run2 TTS_VOICE=test
 expect "3 digilector run" 0 "$RC"
 expect "3 no request at all" 0 "$(q 'len(c)')"
-has "3 warning reported again" "TTS warning: slide 2, sentence 3 (zu lang)" run2.log
+hasre "3 warning reported again" 'TTS warning: slide 2, sentence 3 at 0:[0-9]{2} \(zu lang\)' run2.log
 expect "6 no VRAM release without new sentences" 0 "$(q 'len(stops)')"
 
 echo "== 4 TTS_RETRY_WARNED=1"
