@@ -2,7 +2,7 @@
 """Fake OpenAI-compatible LLM for tests/speech_test.sh: standard library only.
 
   GET  /v1/models            one model
-  POST /v1/chat/completions  {"map": []}: no sentence gets an element
+  POST /v1/chat/completions  {"map": []}: no sentence gets an element (after FAKE_LLM_DELAY seconds)
 Every request is appended to --log as a JSON line (server, method, path), like fake_speech_server.py,
 so both can write into the same file and the order of their requests shows.
 
@@ -10,7 +10,9 @@ so both can write into the same file and the order of their requests shows.
 """
 import argparse
 import json
+import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 lock = threading.Lock()
@@ -48,6 +50,7 @@ class Handler(BaseHTTPRequestHandler):
         self.record()
         if self.path != '/v1/chat/completions':
             return self.reply(404, {'error': {'message': 'not found'}})
+        time.sleep(float(os.environ.get('FAKE_LLM_DELAY') or 0))
         self.reply(200, {'object': 'chat.completion', 'model': 'fake-llm', 'choices': [
             {'index': 0, 'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': '{"map": []}'}}]})
 

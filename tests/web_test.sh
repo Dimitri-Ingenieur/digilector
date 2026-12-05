@@ -3,8 +3,8 @@
 # (tests/fake_speech_server.py with the voices test and anna), a fake ComfyUI (tests/fake_comfy_server.py)
 # and without LLM (keyword matching). Uploads, checks of the settings, a job with speaker text (one
 # sentence contains WARNME, which the fake flags), downloads, the flagged sentence again, avatar video
-# and photo, shared cache, queue, cancel, delete and a restart of the service. A sentence with SLOWME
-# keeps the fake busy for 60 s.
+# and photo (LongCat and MiniMax H3), shared cache, queue, cancel, delete, a restart of the service and
+# the end of the SSH session. A sentence with SLOWME keeps the fake busy for 60 s.
 #   tests/web_test.sh [output_dir]
 # Ports: SPEECH_PORT (18190), WEB_PORT (18191), COMFY_PORT (18192), FREE_PORT (18199, must stay unused:
 # the LLM URL).
@@ -208,7 +208,8 @@ NOTES=$UP
 expect "2 speaker text" "201 notes" "$CODE $(val "d['kind']")"
 req POST /api/jobs -H 'Content-Type: text/plain' --data-binary "{\"files\": {\"deck\": \"$DECK\"}}"
 expect "2 POST without JSON (form of another web site)" 400 "$CODE"
-for bad in '"voice": "nobody"' '"STYLE": "glow"' '"SIZE": "800x600"' '"PAUSE_SENT": 9' '"HL_COLOR": "red"'; do
+for bad in '"voice": "nobody"' '"STYLE": "glow"' '"SIZE": "800x600"' '"PAUSE_SENT": 9' '"HL_COLOR": "red"' \
+           '"AVATAR_MODEL": "nobody"'; do
   post /api/jobs "{\"files\": {\"deck\": \"$DECK\"}, \"params\": {$bad}}"
   expect "2 refused: $bad" 400 "$CODE"
 done
@@ -337,6 +338,41 @@ mark
 post "/api/jobs/$J/rerun" '{"params": {"voice": "test", "STYLE": "box", "SIZE": "1280x720", "FPS": "25"}}'
 expect "5b other settings: avatar from the cache" "done 0" "$(wait_job "$J" 6) $(q 'len(prompts)')"
 
+echo "== 5c avatar model: LongCat or MiniMax H3, with its license warning"
+req GET /api/config
+expect "5c models: LongCat first and the default, H3 with license warning and link" \
+  "(['longcat', 'h3'], 'longcat', False, True, True)" \
+  "$(val "([m['id'] for m in d['models']], d['defaults']['AVATAR_MODEL'], 'warning' in d['models'][0],
+           'Community License' in d['models'][1]['warning'], d['models'][1]['license'].startswith('https://'))")"
+post "/api/jobs/$J/rerun" '{"model": "nobody"}'
+expect "5c unknown model refused" 400 "$CODE"
+mark
+post "/api/jobs/$J/rerun" '{"model": "h3"}'
+expect "5c the same photo with H3" done "$(wait_job "$J" 7)"
+expect "5c model of the job" h3 "$(state "J['$J']['params']['AVATAR_MODEL']")"
+expect "5c no new speech, the workflow of H3, clips at 24 fps" "(0, True, {24.0})" \
+  "$(q "len(sp), len(prompts) > 0 and all('MiniMaxH3ImageToVideo' in x['payload']['classes'] for x in prompts),
+        {x['payload']['fps'] for x in c if x['method'] == 'EXEC'}")"
+req GET "/files/$J/log"
+has "5c license note in the log" "MiniMax H3 Community License" body
+mark
+post "/api/jobs/$J/rerun" '{"model": "longcat"}'
+expect "5c back to LongCat: from the cache" "done longcat 0" \
+  "$(wait_job "$J" 8) $(state "J['$J']['params']['AVATAR_MODEL']") $(q 'len(prompts)')"
+up demo.pptx
+D=$UP
+up notes.txt
+N=$UP
+up Kopf.png
+mark
+new "{\"files\": {\"deck\": \"$D\", \"notes\": \"$N\", \"avatar\": \"$UP\"},
+      \"params\": {\"voice\": \"test\", \"STYLE\": \"box\", \"SIZE\": \"1280x720\", \"FPS\": \"25\", \"AVATAR_MODEL\": \"h3\"}}"
+JH=$JOB
+expect "5c new job with H3" done "$(wait_job "$JH" 1)"
+req GET "/files/$JH/log"
+has "5c its digilector used the H3 workflow" "avatar_h3.json (MiniMax H3)" body
+expect "5c everything from the cache" "0 0" "$(q 'len(sp)') $(q 'len(prompts)')"
+
 echo "== 6 new job, same deck and voice: sentences from the shared cache"
 up demo.pptx
 D=$UP
@@ -436,6 +472,13 @@ post /api/jobs "{\"files\": {\"deck\": \"$STALE\"}, \"params\": {}}"
 expect "9 uploads of the previous run are gone" 400 "$CODE"
 req GET "/files/$J/mp4"
 expect "9 downloads still there" 200 "$CODE"
+
+echo "== 10 end of the SSH session (SIGHUP)"
+kill -HUP "$WEB_PID"
+for _ in $(seq 160); do kill -0 "$WEB_PID" 2>/dev/null || break; sleep 0.25; done
+check "10 service stopped by SIGHUP" "! kill -0 $WEB_PID 2>/dev/null"
+wait "$WEB_PID" 2>/dev/null
+expect "10 with its message" 2 "$(grep -cF 'digilector test wird beendet.' web.out)"
 
 if [ "$FAILED" -gt 0 ]; then
   echo "$FAILED checks failed, logs in $OUT"

@@ -81,6 +81,17 @@ video{display:block;width:100%;margin-top:.9rem;aspect-ratio:16/9;background:#00
 .actions a,.actions button{display:inline-flex;align-items:center;min-height:2.75rem;padding:0;background:none;border:0;color:inherit;font:600 1.0625rem/1 var(--text);text-decoration:underline;text-underline-offset:.2em;cursor:pointer}
 .actions a.save{padding:0 1.1rem;background:var(--slab);color:var(--on-slab);border-radius:3px;text-decoration:none}
 .actions button:disabled{opacity:.5;cursor:progress}
+.note{grid-column:1/-1;margin:0;font-size:.95rem;overflow-wrap:anywhere}
+.note.caution{padding:.55rem .75rem;border:2px solid var(--alarm);border-radius:3px;color:var(--alarm);font-weight:600}
+.note a{color:inherit;text-underline-offset:.2em}
+dialog{width:min(32rem,calc(100vw - 2rem));padding:1.25rem;background:var(--field);color:var(--ink);border:2px solid var(--ink);border-radius:3px}
+dialog::backdrop{background:rgba(5,35,26,.55)}
+dialog h2{margin:0 0 .5rem;font:700 1.9rem/1.05 var(--cond)}
+dialog p{margin:.4rem 0 .75rem}
+dialog .note{margin-top:.75rem}
+dialog .row{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1.1rem}
+dialog .row button{min-height:2.75rem;padding:0 1.1rem;border:2px solid var(--ink);border-radius:3px;background:none;color:inherit;font:600 1.0625rem/1 var(--text);cursor:pointer}
+dialog .row button.primary{background:var(--slab);color:var(--on-slab);border-color:var(--slab)}
 #status{grid-area:status;margin:0;font-size:.95rem}
 #status .bad{color:var(--alarm);font-weight:600}
 @media (min-width:62rem){
@@ -104,6 +115,9 @@ video{display:block;width:100%;margin-top:.9rem;aspect-ratio:16/9;background:#00
         <ul id="chosen" aria-label="Gewählte Dateien" hidden></ul>
       </div>
       <div id="opts">
+        <label for="avatarModel" class="photoOnly" hidden>Avatar-Modell</label>
+        <select id="avatarModel" class="photoOnly" data-key="AVATAR_MODEL" hidden></select>
+        <p id="avatarNote" class="note" hidden></p>
         <label for="voice" id="voiceLabel">Stimme</label>
         <select id="voice" data-key="voice"></select>
         <label for="style">Markierung</label>
@@ -160,7 +174,7 @@ video{display:block;width:100%;margin-top:.9rem;aspect-ratio:16/9;background:#00
           <input id="avatarH" type="number" min="100" max="2160" step="10" data-key="AVATAR_H">
           <label for="fps">Bilder pro Sekunde</label>
           <select id="fps" data-key="FPS">
-            <option>25</option><option>30</option><option>50</option><option>60</option>
+            <option>24</option><option>25</option><option>30</option><option>50</option><option>60</option>
           </select>
           <label for="subLang">Sprache der Untertitel</label>
           <select id="subLang" data-key="SUB_LANG">
@@ -191,6 +205,15 @@ video{display:block;width:100%;margin-top:.9rem;aspect-ratio:16/9;background:#00
   </section>
   <p id="status" aria-live="polite"></p>
 </main>
+<dialog id="animate" aria-labelledby="animateTitle">
+  <form method="dialog">
+    <h2 id="animateTitle">Avatar animieren</h2>
+    <p id="animateText"></p>
+    <div class="grid"><label for="animateModel">Avatar-Modell</label><select id="animateModel"></select></div>
+    <p id="animateNote" class="note" hidden></p>
+    <div class="row"><button value="ok" class="primary">Animieren</button><button value="cancel">Abbrechen</button></div>
+  </form>
+</dialog>
 <script>
 const $=s=>document.querySelector(s), ACTIVE=new Set(['queued','running','cancelling']);
 const items=new Map(), list=$('#list'), err=$('#err'), go=$('#go'), box=$('#box'), drop=$('#drop'), fileInput=$('#file');
@@ -238,6 +261,27 @@ function fillVoices(voices,reset){
   sel.value=opts.some(([v])=>v===want)?want:opts.some(([v])=>v===C.defaults.voice)?C.defaults.voice:opts[0][0];
 }
 
+// ---- avatar models (ComfyUI workflows): the choice with its note or license warning
+function fillModels(sel){sel.replaceChildren(...C.models.map(m=>{const o=document.createElement('option');o.value=m.id;o.textContent=m.label;return o}))}
+function showNote(sel,note){
+  const m=C.models.find(x=>x.id===sel.value);note.replaceChildren();note.className='note';
+  if(m&&m.warning){note.classList.add('caution');note.append(m.warning+' ');
+    if(m.license){const a=document.createElement('a');a.href=m.license;a.target='_blank';a.rel='noopener noreferrer';a.textContent='Lizenz lesen';note.append(a)}}
+  else if(m&&m.note)note.textContent=m.note;
+  note.hidden=!note.childNodes.length}
+function modelRow(){
+  const show=C.models.length>0&&picked.some(f=>isPhoto(f.name));
+  for(const x of document.querySelectorAll('.photoOnly'))x.hidden=!show;
+  if(show)showNote($('#avatarModel'),$('#avatarNote'));else $('#avatarNote').hidden=true}
+$('#avatarModel').addEventListener('change',modelRow);
+const dlg=$('#animate');
+function askModel(name,current){return new Promise(done=>{
+  const sel=$('#animateModel');fillModels(sel);
+  sel.value=C.models.some(m=>m.id===current)?current:$('#avatarModel').value||C.models[0].id;
+  $('#animateText').textContent=`ComfyUI lässt das Foto „${name}“ mit der Tonspur sprechen. Mit welchem Modell?`;
+  showNote(sel,$('#animateNote'));sel.onchange=()=>showNote(sel,$('#animateNote'));
+  dlg.returnValue='';dlg.onclose=()=>done(dlg.returnValue==='ok'?sel.value:null);dlg.showModal()})}
+
 // ---- jobs
 const STEP={read:'Präsentation wird gelesen.',render:'Folien werden gerendert.',map:'Sätze werden den Folienelementen zugeordnet.',
   tts:'Sprachausgabe.',avatar:'Avatar wird animiert.',clips:'Folien werden kodiert.',video:'Video wird zusammengesetzt.'};
@@ -255,6 +299,8 @@ function running(j){
       :`Avatar wird animiert: ${plural(j.total,'Abschnitt','Abschnitte')}. Für den ersten lädt ComfyUI das Modell, das dauert einige Minuten.`;
     case'clips':return j.total?`Folien werden kodiert: ${j.done} von ${j.total}${eta}.`:STEP.clips;
     default:return STEP[j.step]||'Läuft.'}}
+// known failures: a sentence in German before the details from digilector
+const WHY=[[/too little free VRAM/,'Zu wenig freier Grafikspeicher für die Sprachausgabe, andere Programme belegen die GPU (Einzelheiten unten). Speicher freigeben, dann „Fortsetzen“: Fertige Sätze kommen aus dem Cache.']];
 function say(j){switch(j.status){
   case'queued':return j.position>1?`Wartet, ${plural(j.position-1,'Auftrag','Aufträge')} davor.`:'Startet gleich.';
   case'running':return running(j);
@@ -262,13 +308,14 @@ function say(j){switch(j.status){
   case'done':{const s=j.summary;if(!s)return'Fertig.';
     return`${span(s.minutes*60)} Video, ${plural(s.slides,'Folie','Folien')}, ${plural(s.sentences,'Satz','Sätze')}, davon ${s.highlighted} mit Markierung.`}
   case'cancelled':return'Abgebrochen. Mit „Fortsetzen“ geht es dort weiter, wo der Auftrag stand.';
-  case'failed':return j.error||'Fehlgeschlagen.';
+  case'failed':{const e=j.error||'Fehlgeschlagen.',w=WHY.find(([r])=>r.test(e));return w?`${w[1]}\n\n${e}`:e}
   default:return j.status}}
 function meta(j){const p=j.params||{},a=[];
   if(C.tts==='speech')a.push(p.voice==='@sample'?`Stimmprobe ${C.sample||''}`.trim():p.voice?`Stimme ${p.voice}`:'erste Stimme');
   a.push(LABEL.STYLE[p.STYLE],LABEL.SUBS[p.SUBS]);if(p.MAP!=='auto')a.push(LABEL.MAP[p.MAP]);
   if(p.SIZE)a.push(p.SIZE.replace('x',' × '));
-  if(j.pdf)a.push('mit PDF-Export');if(j.notes)a.push(`Sprechertext „${j.notes}“`);if(j.avatar)a.push(`Avatar „${j.avatar}“`);
+  if(j.pdf)a.push('mit PDF-Export');if(j.notes)a.push(`Sprechertext „${j.notes}“`);
+  if(j.avatar){const m=isPhoto(j.avatar)&&C.models.find(x=>x.id===p.AVATAR_MODEL);a.push(`Avatar „${j.avatar}“${m?` mit ${m.label}`:''}`)}
   return a.filter(Boolean).join(' · ')}
 
 async function call(url,method='POST',body={}){
@@ -288,6 +335,9 @@ function buildActions(e,j){
   if(j.status==='failed'||j.status==='cancelled')a.append(button('Fortsetzen',()=>call(`/api/jobs/${j.id}/rerun`),'Noch einmal starten, schon Fertiges kommt aus dem Cache'));
   a.append(button(j.avatar?'Avatar ersetzen':'Avatar hinzufügen',()=>e.avatarPick.click(),
     'Ein Porträtfoto (PNG, JPG, WEBP), das ComfyUI mit der Tonspur sprechen lässt, oder ein fertiges Talking-Head-Video. Sprachausgabe und Zuordnung kommen aus dem Cache.'));
+  if(j.avatar&&isPhoto(j.avatar)&&C.models.length>1)a.append(button('Avatar-Modell wechseln',async()=>{
+    const m=await askModel(j.avatar,(j.params||{}).AVATAR_MODEL);if(m)await call(`/api/jobs/${j.id}/rerun`,'POST',{model:m})},
+    'Dasselbe Foto mit einem anderen Modell animieren; Sprachausgabe und Zuordnung kommen aus dem Cache'));
   if(j.avatar)a.append(button('Avatar entfernen',()=>call(`/api/jobs/${j.id}/rerun`,'POST',{avatar:null})));
   a.append(button('Neu mit den aktuellen Einstellungen',()=>call(`/api/jobs/${j.id}/rerun`,'POST',{params:params()}),
     'Dieselben Dateien mit den Einstellungen im Formular; Sprachausgabe und Zuordnung kommen aus dem Cache'));
@@ -319,9 +369,11 @@ function make(j){
   e.logBox.addEventListener('toggle',()=>{if(e.logBox.open)showLog(e)});
   e.avatarPick.addEventListener('change',async()=>{const f=e.avatarPick.files[0];e.avatarPick.value='';if(!f)return;
     if(kindOf(f.name)!=='avatar')return complain(`${f.name}: Als Avatar geht ein Foto (.png, .jpg, .webp) oder ein Video (.mp4, .mov, .webm, .mkv).`);
+    const body={};
+    if(isPhoto(f.name)&&C.models.length>1){body.model=await askModel(f.name,(e.job.params||{}).AVATAR_MODEL);if(!body.model)return}
     e.uploading=true;e.stateLine.textContent='Avatar wird hochgeladen …';
     const u=await upload(f,p=>{e.stateLine.textContent=`Avatar wird hochgeladen … ${p} %`});e.uploading=false;
-    if(u.error)return complain(u.error);await call(`/api/jobs/${e.job.id}/rerun`,'POST',{avatar:u.id})});
+    if(u.error)return complain(u.error);body.avatar=u.id;await call(`/api/jobs/${e.job.id}/rerun`,'POST',body)});
   return e}
 function update(e,j){
   const old=e.job;e.job=j;
@@ -389,7 +441,7 @@ function showChosen(){
     const b=document.createElement('b');b.textContent=ROLE[kindOf(f.name)]+': ';name.append(b,`${f.name} (${size(f.size)})`);
     x.type='button';x.textContent='×';x.title='Entfernen';x.setAttribute('aria-label',`${f.name} entfernen`);
     x.onclick=()=>{picked=picked.filter(c=>c!==f);showChosen()};li.append(name,x);return li}));
-  ul.hidden=!picked.length;ready();if(lastState)status(lastState)}
+  ul.hidden=!picked.length;ready();modelRow();if(lastState)status(lastState)}
 function choose(files){
   const problems=[];
   for(const f of files){const k=kindOf(f.name);
@@ -433,7 +485,7 @@ addEventListener('drop',e=>{if(!carriesFiles(e))return;e.preventDefault();depth=
   complain('');document.title=C.title;$('#title').textContent=C.title;
   const gb=C.max_upload_mb/1024;
   $('#hint').textContent=`Dateien bis ${gb>=1?(gb%1?num(gb):gb)+' GB':C.max_upload_mb+' MB'}. Fertige Videos bleiben ${C.keep_days} Tage.`;
-  apply(C.defaults);apply(saved());box.disabled=false;showChosen();
+  fillModels($('#avatarModel'));apply(C.defaults);apply(saved());box.disabled=false;showChosen();
   await refresh();schedule()})();
 </script>
 </body>

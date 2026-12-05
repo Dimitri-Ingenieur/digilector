@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "digilector"
-version = "0.4.0"
+version = "0.5.0"
 description = "End the silence of the slides: PowerPoint + speaker notes -> narrated lecture video with your own voice and a pointer that follows the talk. Fully local."
 readme = "README.md"
 license = "MIT"

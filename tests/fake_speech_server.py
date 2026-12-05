@@ -8,7 +8,8 @@
                            Rejected with 400 like by audilekt:
                            unknown voice, voice together with references, references without data or
                            text, seed (Drama 3 under SGLang-Omni 0.2.0), response_format other than wav.
-                           FAKE_STATUS=503 -> 503 with audilekt's message for a busy GPU.
+                           FAKE_STATUS=503 -> 503 with audilekt's message for a busy GPU,
+                           FAKE_STATUS=503vram -> 503 with its message for too little free VRAM.
   POST /api/backend/stop   200 {"stopped": true, "free_gib": 90.0}
 Every request is appended to --log as a JSON line: server, method, path, payload, authorization.
 
@@ -30,6 +31,7 @@ RATE, CPS = 44100, 14.5
 VOICES = os.environ.get('FAKE_VOICES', 'test').split(',')
 TONE = array.array('h', (round(6000 * math.sin(2 * math.pi * k / 100)) for k in range(100)))  # 441 Hz
 BUSY = 'Das Sprachmodell konnte in 120 s nicht starten: eine Transkription läuft.'
+FULL = 'Das Sprachmodell konnte in 120 s nicht starten: 51 GB frei, 85 GB nötig.'
 lock = threading.Lock()
 logf = None
 
@@ -116,8 +118,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {'stopped': True, 'free_gib': 90.0})
         if self.path != '/v1/audio/speech':
             return self.reply(404, {'error': 'not found'})
-        if os.environ.get('FAKE_STATUS') == '503':
-            return self.reply(503, {'error': BUSY})
+        if os.environ.get('FAKE_STATUS') in ('503', '503vram'):
+            return self.reply(503, {'error': BUSY if os.environ['FAKE_STATUS'] == '503' else FULL})
         err = check(payload)
         if err:
             return self.reply(400, {'error': err})

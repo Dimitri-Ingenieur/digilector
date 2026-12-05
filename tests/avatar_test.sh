@@ -3,7 +3,7 @@
 # (tests/fake_speech_server.py) and a fake ComfyUI (tests/fake_comfy_server.py), which fills the lower
 # half of the photo with another color for every prompt. Pieces, uploads, the order of the VRAM
 # releases, the position of every piece in the video, the cache, a clip shorter than its speech, the
-# checks of the workflow, ComfyUI errors and a cancel.
+# checks of the workflow, ComfyUI errors, a cancel, the MiniMax H3 workflow and AVATAR_OFFSET.
 #   tests/avatar_test.sh [output_dir]
 # Ports: SPEECH_PORT (18290), COMFY_PORT (18288), COMFY_PORT2 (18289, started by digilector itself),
 # FREE_PORT (18299, must stay unused).
@@ -65,7 +65,7 @@ That covers the basics for today.
 [[Charging]] When charging, the lithium ions move from the cathode to the anode.
 [[-]] That covers the basics for today.
 EOF
-for k in 1 2 3 4 5 6 7; do
+for k in 1 2 3 4 5 6 7 8 9; do
   ffmpeg -v error -y -f lavfi -i "testsrc2=size=400x500" -vf "hue=h=$((k * 50))" -frames:v 1 "photo$k.png" || exit 1
 done
 ffmpeg -v error -y -f lavfi -i testsrc=size=320x320:rate=25:duration=3 -pix_fmt yuv420p Kopf.mp4 || exit 1
@@ -319,6 +319,72 @@ has "12 six stages" "6/6 assembling video" run17.log
 expect "12 ComfyUI not asked" 0 "$(q 'len(comfy)')"
 expect "12 audio and video equally long" True "$(same_length)"
 expect "12 AI note of the MP4 without the avatar" "AI-generated narration and highlighting (digilector)" "$(comment)"
+
+echo "== 13 MiniMax H3 (AVATAR_WORKFLOW=h3): pieces of at most 15 s, license note"
+WF3="$ROOT/comfyui/avatar_h3.json"
+cp notes.txt notes_short.txt
+cat > notes.txt <<'EOF'
+--- 1
+This first slide has a lot to say, so that its speech runs for more than half a minute in total.
+The avatar of MiniMax H3 can only animate fifteen seconds at once, so digilector has to cut it.
+It cuts in the pauses between the sentences, never in the middle of a word if it can avoid it.
+Each piece should be of about the same length, and none may be longer than fifteen seconds.
+That is why this slide needs at least three pieces for the avatar, which we check right here.
+--- 2
+This second slide consists of one single and very long sentence without any pause in it, which goes on and on about lithium, graphite, cathodes, separators and electrolytes, so that it lasts for well over fifteen seconds and has to be cut in the middle of the sentence itself.
+--- 3
+Short slide.
+--- 4
+[[Charging]] When charging, the lithium ions move from the cathode to the anode.
+EOF
+dl run18 AVATAR=photo7.png AVATAR_WORKFLOW=h3 AVATAR_CHUNK=
+expect "13 digilector run" 0 "$RC"
+has "13 the workflow named in the log" "avatar: avatar_h3.json (MiniMax H3)" run18.log
+has "13 license note" "NOTE: MiniMax H3 is under the MiniMax H3 Community License, which excludes the EU" run18.log
+expect "13 the workflow of comfyui/avatar_h3.json" True \
+  "$(q 'len(prompts) == len(rows) > 0 and all(x["payload"]["classes"] == sorted(
+        n["class_type"] for n in json.load(open("'"$WF3"'")).values()) for x in prompts)')"
+expect "13 no piece longer than 15 s, the long slide cut into at least 3" True \
+  "$(q 'all(float(r[3]) - float(r[2]) <= 15.0 for r in rows) and [r[1] for r in rows].count("1") >= 3')"
+expect "13 the one long sentence cut as well" True "$(q '[r[1] for r in rows].count("2") >= 2')"
+expect "13 ComfyUI made 24 fps clips" True "$(q 'len(runs) == len(rows) and all(x["fps"] == 24 for x in runs)')"
+expect "13 the short slide animated with silence up to 5.16 s (the length H3 is trained on)" True \
+  "$(q 'any(float(r[3]) - float(r[2]) < 4 for r in rows) and min(x["seconds"] for x in runs) >= 5.15')"
+expect "13 audio and video equally long" True "$(same_length)"
+expect "13 every piece at its place" True "$(colors)"
+dl run19 AVATAR=photo7.png AVATAR_WORKFLOW=h3 AVATAR_CHUNK=30
+expect "13 AVATAR_CHUNK above 15 s" True "$(grep -qF 'AVATAR_CHUNK=30: MiniMax H3 animates at most 15 s at once' run19.log \
+  && q 'len(c) == 0 and all(float(r[3]) - float(r[2]) <= 15.0 for r in rows)')"
+dl run20 AVATAR=photo8.png AVATAR_WORKFLOW=h3 "$(comfy_server FAKE_COMFY_MISSING=H3AudioDriveAuto FAKE_COMFY_NEW_ERRORS=1)" \
+  COMFY_URL="http://127.0.0.1:$CP2"
+expect "13 node pack missing: aborts" 1 "$((RC != 0))"
+has "13 the missing pack named" "ComfyUI lacks the node pack comfyui-h3-audio-drive-auto (git clone into ComfyUI/custom_nodes" run20.log
+dl run21 AVATAR=photo8.png AVATAR_WORKFLOW=nope
+has "13 unknown name" "unknown avatar workflow 'nope' (AVATAR_WORKFLOW): h3, longcat (comfyui/avatar_<name>.json)" run21.log
+cp notes_short.txt notes.txt
+
+echo "== 14 AVATAR_OFFSET: the avatar later or earlier than the speech"
+# luma S: brightness (0-255) of the first avatar clip at 0.4 s; the fake ComfyUI fades in from black in 1 s
+luma() {
+  python3 - <<'EOF'
+import subprocess
+clip = open('demo_digilector/avatar.txt').readline().split("'")[1]
+raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', '0.4', '-i', clip, '-frames:v', '1', '-vf', 'scale=1:1',
+                      '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], capture_output=True).stdout
+print(raw[0] if raw else -1)
+EOF
+}
+dl run22 AVATAR=photo9.png "$(comfy_server FAKE_COMFY_FADE=1)" COMFY_URL="http://127.0.0.1:$CP2"
+expect "14 digilector run" 0 "$RC"
+L0=$(luma)
+dl run23 AVATAR=photo9.png AVATAR_OFFSET=0.5 COMFY_URL="http://127.0.0.1:$NP"
+expect "14 0.5 s later: from the cache, the first frame held" "True True" \
+  "$(q 'len(c) == 0') $([ "$(luma)" -lt $((L0 - 10)) ] && echo True)"
+dl run24 AVATAR=photo9.png AVATAR_OFFSET=-0.5 COMFY_URL="http://127.0.0.1:$NP"
+expect "14 0.5 s earlier: further into the fade at 0.4 s" True "$([ "$(luma)" -gt $((L0 + 10)) ] && echo True)"
+expect "14 audio and video equally long" True "$(same_length)"
+dl run25 AVATAR=photo9.png AVATAR_OFFSET=soon COMFY_URL="http://127.0.0.1:$NP"
+has "14 not a number" "AVATAR_OFFSET must be a number of seconds, not 'soon'" run25.log
 
 if [ "$FAILED" -gt 0 ]; then
   echo "$FAILED checks failed, logs in $OUT"

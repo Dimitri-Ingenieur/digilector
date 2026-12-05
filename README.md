@@ -36,12 +36,13 @@ your own machine and only talks to services on localhost or your LAN.
 - **Exact sync:** sentence-level TTS, frame-accurate audio/video, subtitles (SRT + MP4 track),
   loudness normalization.
 - **Fast re-runs:** TTS per sentence and video per slide are cached; only changes are recomputed.
-- **GPU friendly:** starts the TTS, LLM and ComfyUI services on demand and stops them afterwards;
-  audilekt frees its VRAM before the LLM or the avatar model starts and after the TTS stage, so each
-  stage gets the full VRAM.
+- **GPU friendly:** starts the TTS, LLM and ComfyUI services on demand and stops them afterwards –
+  also after Ctrl+C, `kill` or a dropped SSH session; audilekt frees its VRAM before the LLM or the
+  avatar model starts and after the TTS stage, so each stage gets the full VRAM.
 - **Optional avatar:** a portrait photo talks along in a corner – animated locally in ComfyUI with
-  [LongCat-Video-Avatar](https://huggingface.co/meituan-longcat/LongCat-Video-Avatar-1.6), slide by
-  slide and cached – or a ready talking-head video is overlaid.
+  [LongCat-Video-Avatar](https://huggingface.co/meituan-longcat/LongCat-Video-Avatar-1.6) or
+  [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3) (mind its license), slide by slide and
+  cached – or a ready talking-head video is overlaid.
 - **Web interface:** upload the deck in the browser (also on a phone), choose voice and highlight,
   follow the progress, download the MP4.
 - **Marked as AI-generated:** every video carries a metadata note; `AI_LABEL` adds a visible one.
@@ -88,7 +89,8 @@ by watching and listening.
   ≥ 48 GB VRAM) – or any other TTS via `TTS=cmd`
 - Matching (optional): a local OpenAI-compatible LLM server; a multimodal model enables `LLM_VISION=1`
 - Photo avatar (optional): [ComfyUI](https://github.com/comfyanonymous/ComfyUI) with the node pack
-  LongCat Avatar Native and its models (about 45 GB), see [Avatar](#avatar-optional)
+  LongCat Avatar Native and its models (about 45 GB) – or a current ComfyUI with the node pack
+  comfyui-h3-audio-drive-auto and the MiniMax H3 models (about 37 GB), see [Avatar](#avatar-optional)
 - German and English speaker texts are supported (sentence splitting knows both)
 
 ## Installation
@@ -177,13 +179,18 @@ progress, watch the video and download it.
   mapping (sentence → element). Sentences audilekt warned about are listed with a jump to their
   position in the video; "Diese Sätze neu erzeugen" synthesizes only them again.
 - **Avatar:** a photo (PNG, JPG, WEBP) is animated by ComfyUI with the narration, in a stage of its
-  own with progress per piece; the status line shows whether ComfyUI is ready. "Avatar hinzufügen"
-  adds a photo or video to a finished job: speech and matching come from the cache. For a talking
-  head made elsewhere, "Tonspur" downloads the narration.
+  own with progress per piece; the status line shows whether ComfyUI is ready. With a photo the form
+  offers the model ("Avatar-Modell": LongCat-Video-Avatar or MiniMax H3, see [Avatar](#avatar-optional));
+  for MiniMax H3 it shows the license warning with a link to the license. "Avatar hinzufügen" adds a
+  photo or video to a finished job and asks for the model, "Avatar-Modell wechseln" animates the same
+  photo with another one: speech and matching come from the cache. For a talking head made elsewhere,
+  "Tonspur" downloads the narration.
 - **Fast re-runs:** "Neu mit den aktuellen Einstellungen" renders a job with the settings of the form.
   Speech and matching come from caches that all jobs share, so a corrected deck only costs the
   sentences that changed.
 
+The models offered are the workflows `comfyui/avatar_<name>.json`, plus a workflow file set as
+`AVATAR_WORKFLOW` ("Eigener Workflow"); `AVATAR_WORKFLOW` in `digilector.env` also sets the default.
 Jobs, their files and the caches are kept in `data/` (`WEB_DATA`) and deleted after 30 days
 (`WEB_KEEP_DAYS`). Further settings: `WEB_HOST` (`0.0.0.0`), `WEB_PORT` (`8091`), `WEB_TITLE`,
 `WEB_MAX_UPLOAD_MB` (`2048`), see `digilector.env.example`.
@@ -199,8 +206,10 @@ uploaded.
 ```ini
 [Service]
 ExecStart=/path/to/digilector/digilector.sh --web
-# digilector web stops a running job itself, the job continues after the restart
+# digilector web stops a running job itself, the job continues after the restart;
+# stopping an LLM or ComfyUI started by the job can take a minute
 KillMode=mixed
+TimeoutStopSec=120
 Restart=on-failure
 
 [Install]
@@ -243,8 +252,9 @@ All options are environment variables (full list in the header of `digilector.py
 | `AVATAR` | – | portrait photo (`.png` `.jpg` `.webp`) that ComfyUI animates, or a talking-head video |
 | `AVATAR_H` / `AVATAR_POS` | `320` / `br` | height of the avatar in pixels / corner `tl` `tr` `bl` `br` |
 | `COMFY_URL` / `COMFY_SERVER` | `http://127.0.0.1:8188` / – | ComfyUI / start command if digilector should run it (in `COMFY_SERVER_CWD`) |
-| `AVATAR_WORKFLOW` | `comfyui/avatar_longcat.json` | ComfyUI workflow in API format for the photo |
-| `AVATAR_CHUNK` | `120` | longest piece of speech per ComfyUI job in seconds; one piece per slide, longer slides are cut in a pause |
+| `AVATAR_WORKFLOW` | `longcat` | `longcat` (LongCat-Video-Avatar) or `h3` (MiniMax H3, mind its license) – the workflows in `comfyui/` – or the path of your own ComfyUI workflow in API format |
+| `AVATAR_CHUNK` | `120`, H3: `14` | longest piece of speech per ComfyUI job in seconds; one piece per slide, longer slides are cut in a pause; at most 15 with H3 |
+| `AVATAR_OFFSET` | `0`, H3: `0.25` | show the avatar this many seconds later than the speech (negative: earlier), for a mouth that moves ahead of the voice |
 | `COMFY_RELEASE` | `1` | unload ComfyUI's models afterwards; `0` keeps them loaded |
 | `DEBUG` / `STOP_AFTER` | `0` / – | debug images / stop after `extract`, `map` or `tts` |
 
@@ -255,6 +265,9 @@ All options are environment variables (full list in the header of `digilector.py
 - Services started by digilector get `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` and
   `VLLM_NO_USAGE_STATS=1`.
 - If a service already answers at its URL, digilector uses it and leaves it running.
+- A service digilector started is stopped when digilector ends – also when digilector is killed or
+  the SSH session drops: a small guard process stops it then. `TTS_SERVER_KEEP=1`, `LLM_SERVER_KEEP=1`
+  and `COMFY_SERVER_KEEP=1` keep it running.
 - GPU: audilekt loads Drama 3 with the first sentence. digilector asks it to free the VRAM
   (`POST /api/backend/stop`) before it starts an LLM via `LLM_SERVER`, after the TTS stage and before
   ComfyUI animates the avatar, so the stages run one after another (`TTS_RELEASE=0` keeps the model
@@ -268,24 +281,41 @@ All options are environment variables (full list in the header of `digilector.py
 A portrait photo talks along in a corner of the video. ComfyUI animates it locally with the narration:
 
 ```bash
-AVATAR=portrait.png ./digilector.sh lecture.pptx                     # .png .jpg .jpeg .webp
+AVATAR=portrait.png ./digilector.sh lecture.pptx                      # .png .jpg .jpeg .webp
+AVATAR=portrait.png AVATAR_WORKFLOW=h3 ./digilector.sh lecture.pptx   # MiniMax H3 instead of LongCat
 AVATAR=portrait.png AVATAR_H=360 AVATAR_POS=bl FPS=25 ./digilector.sh lecture.pptx
 ```
 
 After the speech, digilector sends the photo and the narration to ComfyUI in pieces – one per slide,
-slides longer than two minutes (`AVATAR_CHUNK`) are cut in a pause – and joins the clips frame by
-frame, so lips and voice stay in sync over the whole video. Every piece is cached: after a change
-only the pieces of the changed slides are animated again, and other settings (style, subtitles,
-corner, size) need no ComfyUI at all. In the [web interface](#web-interface) the photo is chosen next
-to the deck, or added to a finished job with "Avatar hinzufügen".
+slides longer than two minutes (`AVATAR_CHUNK`, MiniMax H3: 14 s) are cut in a pause – and joins the
+clips frame by frame, so lips and voice stay in sync over the whole video. Every piece is cached:
+after a change only the pieces of the changed slides are animated again, and other settings (style,
+subtitles, corner, size) need no ComfyUI at all. In the [web interface](#web-interface) the photo is
+chosen next to the deck, or added to a finished job with "Avatar hinzufügen".
 
-**Model:** the workflow `comfyui/avatar_longcat.json` uses
-[LongCat-Video-Avatar 1.6](https://huggingface.co/meituan-longcat/LongCat-Video-Avatar-1.6) by Meituan
-(weights under the MIT license) through the node pack
+Two workflows come with digilector, `AVATAR_WORKFLOW` chooses (in the web interface: "Avatar-Modell"):
+
+| | `longcat` (default) | `h3` |
+|---|---|---|
+| Model | [LongCat-Video-Avatar 1.6](https://huggingface.co/meituan-longcat/LongCat-Video-Avatar-1.6) by Meituan | [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3) by MiniMax |
+| Made for | talking portraits: lip sync to the given speech | video with sound of any kind; a node pack locks the given speech into its sound track |
+| Clips | any length (it continues segment by segment), 25 fps | 5 to 15 s, 24 fps |
+| Download | about 45 GB | about 37 GB |
+| License | MIT | MiniMax H3 Community License: **not in the EU, the UK, South Korea and the US** |
+
+ComfyUI must run while digilector animates – or digilector starts it for this stage and stops it
+afterwards: set `COMFY_SERVER` (and `COMFY_SERVER_CWD`) in `digilector.env`, see
+`digilector.env.example`. The plain `digilector` command from `pip install` does not find the
+workflows in `comfyui/`: set `AVATAR_WORKFLOW` to the path of the file. ComfyUI keeps the uploads in
+`ComfyUI/input/digilector/` and the clips in `ComfyUI/output/digilector/`; digilector has its own
+copies in the cache (`lecture_digilector/avatar/`), so both folders can be emptied at any time.
+
+### LongCat-Video-Avatar
+
+The workflow `comfyui/avatar_longcat.json` uses LongCat-Video-Avatar 1.6 by Meituan (weights under
+the MIT license) through the node pack
 [LongCat Avatar Native](https://github.com/PedroMarinhoDev/ComfyUI-LongCat-Avatar): lip sync to the
 given speech, any length (it continues segment by segment), the face stays the one of the photo.
-MiniMax H3 is not used: its license excludes the EU, the UK, South Korea and the US for the weights
-and their outputs.
 
 **Setup, once:**
 
@@ -310,10 +340,6 @@ and their outputs.
    GPU), change the names in `comfyui/avatar_longcat.json`.
 3. Check it once in ComfyUI: drag `comfyui/avatar_longcat.json` into the ComfyUI window, choose a
    photo in "digilector image" and a short WAV in "digilector audio", run it.
-4. ComfyUI must run while digilector animates – or digilector starts it for this stage and stops it
-   afterwards: set `COMFY_SERVER` (and `COMFY_SERVER_CWD`) in `digilector.env`, see
-   `digilector.env.example`. The plain `digilector` command from `pip install` needs
-   `AVATAR_WORKFLOW` set to the workflow file.
 
 **Time and GPU:** the author of the node pack measured on an RTX 4090 about 16 s of computation per
 second of video (768 × 512, int8 model) – a long lecture takes hours, so try a short deck first.
@@ -326,9 +352,82 @@ twice. Choose the frame rate before the first run: the pieces end on whole frame
 rate means new pieces. The model card names no languages; check the lip sync of German speech on a
 short deck first.
 
-**Your own workflow:** any ComfyUI workflow that animates a photo with speech can be used
+### MiniMax H3
+
+> **License:** MiniMax H3 is under the
+> [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE). It
+> excludes the EU, the United Kingdom, South Korea and the United States: there neither the model nor
+> the videos made with it may be used. Commercial use may need a license of its own from MiniMax.
+> Read the license before you use H3. digilector repeats this note in the log and in the web
+> interface; it is not legal advice.
+
+[MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3) is a large general model for video with sound
+(dialogue in 11 languages, German among them). ComfyUI's own H3 nodes take a sound track only as a
+guide, so the workflow `comfyui/avatar_h3.json` uses the node pack
+[comfyui-h3-audio-drive-auto](https://github.com/lebao-arch/comfyui-h3-audio-drive-auto) (MIT): it
+locks the narration into H3's sound track, so that the mouth is generated along with it, and makes the
+clip as long as the speech. The photo is the first frame. H3 is trained on clips of 5 to 15 s at
+24 fps: digilector cuts the narration into pieces of up to 14 s (`AVATAR_CHUNK`, at most 15) and lets
+H3 animate a shorter piece with silence after its speech up to 5.2 s; the clip is cut again.
+
+**Setup, once:**
+
+1. Update ComfyUI: the MiniMax H3 nodes are part of ComfyUI itself, in current versions.
+2. Install the node pack and restart ComfyUI:
+
+   ```bash
+   cd ~/ComfyUI/custom_nodes
+   git clone https://github.com/lebao-arch/comfyui-h3-audio-drive-auto
+   ```
+
+   If ComfyUI then lacks the node "H3 Audio Drive Auto", its log names the reason – usually the Python
+   package `soundfile`: install it into the environment of ComfyUI (`pip install soundfile`) and
+   restart ComfyUI again.
+3. Download the models (about 37 GB) from the Hugging Face repository `Comfy-Org/MiniMax-H3` – or,
+   for example in China, from the same repository on ModelScope. Both have the folders of
+   `ComfyUI/models`:
+
+   ```bash
+   cd ~/ComfyUI/models
+   hf download Comfy-Org/MiniMax-H3 --local-dir . \
+     diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors \
+     text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors \
+     vae/minimax_h3_video_vae_int8_convrot.safetensors vae/minimax_h3_audio_vae_fp32.safetensors
+   # or from ModelScope (pip install modelscope):
+   modelscope download --model Comfy-Org/MiniMax-H3 --local_dir . \
+     diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors \
+     text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors \
+     vae/minimax_h3_video_vae_int8_convrot.safetensors vae/minimax_h3_audio_vae_fp32.safetensors
+   ```
+
+   These are the files of ComfyUI's own H3 template (image to video): the model for first and last
+   frame (int8, 19.5 GB), the text encoder Qwen3-VL 32B (NVFP4, 14.6 GB), the video VAE (2.6 GB) and
+   the audio VAE (0.6 GB).
+4. Check it once in ComfyUI: drag `comfyui/avatar_h3.json` into the ComfyUI window, choose a photo in
+   "digilector image" and a WAV of 5 to 10 s in "digilector audio", run it, and watch whether lips
+   and voice match.
+
+**Time and GPU:** not measured with digilector yet; every piece takes 20 sampling steps. A lecture of
+30 minutes means about 130 pieces – try a short deck first.
+
+**Tips:**
+
+- The workflow crops the photo to 480 × 864 in the center. For more detail set `width` and `height`
+  to the same larger values in the nodes "Photo cropped to the canvas", "H3 Audio Drive Auto" and
+  "MiniMax H3 Image to Video" (multiples of 32, at most 768 × 1344) – that costs time and VRAM.
+- H3 makes 24 frames per second: `FPS=24` takes them over 1:1 (also in the web interface).
+- H3 moves the mouth a little ahead of the voice; the author of the node pack measured 4 to 10
+  frames. digilector therefore shows the avatar 0.25 s later (`AVATAR_OFFSET`). If lips and voice
+  are still apart, change it in steps of 0.05 s: the pieces come from the cache.
+- The prompt in "MiniMax H3 Image to Video" describes a calm lecture to the camera; describe the
+  person, the clothes or the mood there (in English) if H3 changes them.
+
+### Your own workflow
+
+Any ComfyUI workflow that animates a photo with speech can be used
 (`AVATAR_WORKFLOW=my_workflow.json`), for example InfiniteTalk or Wan2.2-S2V from the templates of
-ComfyUI:
+ComfyUI; saved as `comfyui/avatar_<name>.json` it can be chosen as `AVATAR_WORKFLOW=<name>` and in the
+web interface:
 
 - save it with Workflow → Export (API);
 - it has exactly one "Load Image" and one "Load Audio" node – or, if there are more, digilector fills
@@ -339,13 +438,11 @@ ComfyUI:
   and digilector warns;
 - models that drift over long clips need shorter pieces, e.g. `AVATAR_CHUNK=60` for InfiniteTalk.
 
-ComfyUI keeps the uploads in `ComfyUI/input/digilector/` and the clips in `ComfyUI/output/digilector/`.
-digilector has its own copies in the cache (`lecture_digilector/avatar/`), so both folders can be
-emptied at any time.
+### A ready video
 
-**A ready video:** a talking head made elsewhere from `lecture_digilector/narration.wav` works as
-before: `AVATAR=avatar.mp4`. Only the final assembly is re-encoded; a shorter clip (e.g. just the
-intro) disappears when it ends.
+A talking head made elsewhere from `lecture_digilector/narration.wav` works as before:
+`AVATAR=avatar.mp4`. Only the final assembly is re-encoded; a shorter clip (e.g. just the intro)
+disappears when it ends.
 
 ## Limitations
 
@@ -354,8 +451,8 @@ intro) disappears when it ends.
   Calibri/Cambria layouts, `--pdf` gives the exact look.
 - `TTS_EXPAND` expands common German abbreviations ("z. B.") before synthesis; set it to `0` if
   that is not wanted.
-- The photo avatar starts every piece from the photo again, so at a slide change the head can jump
-  slightly.
+- The photo avatar starts every piece from the photo again, so where a piece ends – at a slide
+  change, with MiniMax H3 also within a slide after at most 15 s – the head can jump slightly.
 
 ## Troubleshooting
 
@@ -363,7 +460,7 @@ intro) disappears when it ends.
 |---|---|
 | `no TTS service answers at …` | audilekt is not running and `TTS_SERVER` is empty: start audilekt or set `AUDILEKT_DIR` / `TTS_SERVER` |
 | `TTS HTTP 503: … eine Transkription läuft` | audilekt does not load Drama 3 while a transcription is running; try again later |
-| `TTS HTTP 503: … GB frei, … GB nötig` | another GPU service (e.g. vLLM) holds the VRAM |
+| `TTS HTTP 503: … GB frei, … GB nötig` | other programs hold the VRAM: digilector lists the processes on the GPU below the message and names an LLM or ComfyUI it knows of. Free the VRAM and start again – finished sentences come from the cache |
 | `TTS HTTP 403: …` | voice sample (`TTS_REF_WAV`) from another machine: set `TTS_API_KEY` to the `api_token` of audilekt; with `… (enable_tts = 0)` speech is switched off in audilekt's config |
 | `audilekt refused to free the VRAM (HTTP 403)` | the same for freeing the VRAM from another machine |
 | `voice … not found` / `TTS HTTP 400: Die Stimme … gibt es nicht.` | unknown `TTS_VOICE`; the message lists the voices in audilekt's `voices/` |
@@ -374,7 +471,9 @@ intro) disappears when it ends.
 | wrong highlights | check `mapping.tsv` and the debug images, set markers, try `LLM_VISION=1` |
 | `digilector: port 8091 on …: Address already in use` | the web interface runs already, or another program uses the port: set `WEB_PORT` |
 | `no ComfyUI answers at …` | ComfyUI is not running and `COMFY_SERVER` is empty: start ComfyUI or set `COMFY_SERVER` |
-| `ComfyUI refused the workflow …: … does not exist` | the node pack is missing: install "LongCat Avatar Native", restart ComfyUI |
+| `ComfyUI refused the workflow …: … does not exist` / `… may not be installed` | a node pack is missing, digilector names it: "LongCat Avatar Native" or comfyui-h3-audio-drive-auto, for `MiniMaxH3…` update ComfyUI; restart ComfyUI afterwards |
+| `ComfyUI lacks the node pack comfyui-h3-audio-drive-auto` although it is installed | the pack did not load: see the log of ComfyUI, usually `pip install soundfile` in the environment of ComfyUI helps |
+| `unknown avatar workflow '…' (AVATAR_WORKFLOW)` | `AVATAR_WORKFLOW` is neither `longcat`, `h3` nor a file |
 | `ComfyUI refused the workflow …: Value not in list …` | a model file is missing in `ComfyUI/models` or has another name, see [Avatar](#avatar-optional) |
 | `ComfyUI failed on …: … out of memory` | another GPU service holds the VRAM, e.g. a resident LLM |
 | `… is a workflow in UI format` | export it in ComfyUI with Workflow → Export (API) |
@@ -391,7 +490,10 @@ deleted.
 
 MIT, see [LICENSE](LICENSE). Models and tools used with digilector come with their own licenses
 (Drama 3: [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE);
-LongCat-Video-Avatar: MIT; the node pack LongCat Avatar Native, installed in ComfyUI: GPL-3.0).
+LongCat-Video-Avatar: MIT; the node pack LongCat Avatar Native, installed in ComfyUI: GPL-3.0;
+MiniMax H3: [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE),
+which excludes the EU, the UK, South Korea and the US, see [MiniMax H3](#minimax-h3); the node pack
+comfyui-h3-audio-drive-auto: MIT).
 **Built with Fish Audio.** Please read [Purpose and responsible use](#purpose-and-responsible-use)
 before you clone a voice or share a video.
 
@@ -401,6 +503,8 @@ before you clone a voice or share a video.
 [Poppler](https://poppler.freedesktop.org), [FFmpeg](https://ffmpeg.org),
 [audilekt](https://github.com/Dimitri-Ingenieur/audilekt), [SGLang-Omni](https://github.com/sgl-project/sglang-omni),
 [Fish Audio Drama 3](https://huggingface.co/fishaudio/drama-3), [ComfyUI](https://github.com/comfyanonymous/ComfyUI),
-[LongCat-Video-Avatar](https://github.com/meituan-longcat/LongCat-Video) and
-[LongCat Avatar Native](https://github.com/PedroMarinhoDev/ComfyUI-LongCat-Avatar). The idea of a cursor that follows
+[LongCat-Video-Avatar](https://github.com/meituan-longcat/LongCat-Video),
+[LongCat Avatar Native](https://github.com/PedroMarinhoDev/ComfyUI-LongCat-Avatar),
+[MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3) and
+[comfyui-h3-audio-drive-auto](https://github.com/lebao-arch/comfyui-h3-audio-drive-auto). The idea of a cursor that follows
 the talk was inspired by [Paper2Video](https://github.com/showlab/Paper2Video).

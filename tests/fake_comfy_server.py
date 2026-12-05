@@ -17,11 +17,12 @@
   POST /free               200
 One prompt at a time: the photo of the LoadImage node, its lower half filled with a color (red, green,
 blue, yellow, magenta, cyan for prompt 1, 2, 3, ...), for as long as the audio of the LoadAudio node plus
-FAKE_COMFY_TAIL seconds (1.0; negative: shorter), FAKE_COMFY_SIZE (240x320) at 25 fps, saved as
-output/<filename_prefix>_00001_.mp4 like Save Video. FAKE_COMFY_DELAY: seconds per prompt (0),
-FAKE_COMFY_FAIL=oom: every prompt fails with CUDA out of memory.
+FAKE_COMFY_TAIL seconds (1.0; negative: shorter), FAKE_COMFY_SIZE (240x320) at the fps of a CreateVideo
+node (25 without one), saved as output/<filename_prefix>_00001_.mp4 like Save Video.
+FAKE_COMFY_DELAY: seconds per prompt (0), FAKE_COMFY_FAIL=oom: every prompt fails with CUDA out of
+memory, FAKE_COMFY_FADE=1: every video fades in from black during its first second.
 Every request is appended to --log as a JSON line (server, method, path, payload); every prompt run as
-method EXEC with image, audio, seconds, color, output, out_seconds.
+method EXEC with image, audio, seconds, color, fps, output, out_seconds.
 
   python3 tests/fake_comfy_server.py --port 18188 --log calls.jsonl [--dir fake_comfy]
 """
@@ -45,6 +46,7 @@ TAIL = float(os.environ.get('FAKE_COMFY_TAIL') or 1.0)
 FAIL = os.environ.get('FAKE_COMFY_FAIL', '')
 MISSING = {c for c in os.environ.get('FAKE_COMFY_MISSING', '').split(',') if c}
 SIZE = os.environ.get('FAKE_COMFY_SIZE') or '240x320'
+FADE = os.environ.get('FAKE_COMFY_FADE') == '1'
 lock = threading.Condition()
 logf = root = None
 pending, history, running = [], {}, {}       # running: id -> {'prompt', 'stop': Event}
@@ -136,9 +138,11 @@ def execute(pid, prompt, stop):
     d.mkdir(parents=True, exist_ok=True)
     name = f'{base}_{k:05d}_.mp4'
     w, h = SIZE.split('x')
+    fps = float((first('CreateVideo') or {'inputs': {}})['inputs'].get('fps') or 25)
     graph = (f'[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,'
-             f'drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=0x{color}:t=fill,format=yuv420p[v]')
-    p = subprocess.run(['ffmpeg', '-y', '-v', 'error', '-loop', '1', '-framerate', '25', '-i', str(img),
+             f'drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=0x{color}:t=fill,format=yuv420p'
+             + (',fade=t=in:st=0:d=1' if FADE else '') + '[v]')
+    p = subprocess.run(['ffmpeg', '-y', '-v', 'error', '-loop', '1', '-framerate', f'{fps:g}', '-i', str(img),
                         '-i', str(aud), '-filter_complex', graph, '-map', '[v]', '-map', '1:a',
                         '-t', f'{max(0.2, secs + TAIL):.3f}', '-c:v', 'libx264', '-preset', 'ultrafast',
                         '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(d / name)], capture_output=True, text=True)
@@ -147,7 +151,7 @@ def execute(pid, prompt, stop):
             ['execution_error', {'prompt_id': pid, 'node_id': out_id, 'node_type': prompt[out_id]['class_type'],
                                  'exception_message': p.stderr[-500:], 'exception_type': 'RuntimeError'}]]}
     record('EXEC', 'execute', {'prompt_id': pid, 'image': img.name, 'audio': aud.name, 'seconds': secs,
-                               'color': color, 'output': f'{sub}/{name}',
+                               'color': color, 'fps': fps, 'output': f'{sub}/{name}',
                                'out_seconds': round(max(0.2, secs + TAIL), 3)})
     return ({out_id: {'images': [{'filename': name, 'subfolder': sub, 'type': 'output'}], 'animated': [True]}},
             {'status_str': 'success', 'completed': True,

@@ -50,9 +50,14 @@ Environment variables (default in brackets):
   SUBS (soft): soft | burn | off   SUB_LANG (ger)   LOUDNORM (1)
   AVATAR: portrait photo (.png .jpg .jpeg .webp) that ComfyUI animates with the narration, or a
     ready talking-head video (made from WORK/narration.wav)   AVATAR_H (320)  AVATAR_POS (br)
-    COMFY_URL (http://127.0.0.1:8188)  AVATAR_WORKFLOW (comfyui/avatar_longcat.json, API format)
-    AVATAR_CHUNK (120): longest piece of speech per ComfyUI job in seconds, one piece per slide,
-      longer slides are cut in a pause   COMFY_RELEASE (1): unload ComfyUI's models afterwards
+    COMFY_URL (http://127.0.0.1:8188)   COMFY_RELEASE (1): unload ComfyUI's models afterwards
+    AVATAR_WORKFLOW (longcat): longcat = LongCat-Video-Avatar 1.6, h3 = MiniMax H3 (note its license),
+      any name of comfyui/avatar_<name>.json, or the path of a ComfyUI workflow in API format
+    AVATAR_CHUNK (120, MiniMax H3: 14, at most 15): longest piece of speech per ComfyUI job in seconds,
+      one piece per slide, longer slides are cut in a pause (MiniMax H3: a piece shorter than 5.2 s is
+      animated with silence after its speech, the clip is cut again)
+    AVATAR_OFFSET (0, MiniMax H3: 0.25): the avatar this many seconds later than the speech (negative:
+      earlier), for a mouth that moves ahead of the speech
   AI_LABEL: visible note in the video, e.g. "AI-generated voice"  AI_LABEL_SIZE (22)
     AI_LABEL_POS (bl, tl with SUBS=burn): tl | tr | bl | br
   AI_META (AI-generated narration and highlighting (digilector), with a photo avatar: narration,
@@ -102,7 +107,10 @@ BG = E('BG', '0xFFFFFF')
 
 
 def log(*a):
-    print('[digilector]', *a, file=sys.stderr, flush=True)
+    try:
+        print('[digilector]', *a, file=sys.stderr, flush=True)
+    except (OSError, ValueError):     # terminal gone (SSH session ended): stopping the services comes first
+        pass
 
 
 def die(msg):
@@ -165,7 +173,7 @@ OFFLINE_ENV = {'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1', 'HF_DATASETS_
                'VLLM_NO_USAGE_STATS': '1', 'DO_NOT_TRACK': '1'}
 
 
-def local_ok(url, what, fatal=True):
+def local_ok(url, what, fatal=True, quiet=False):
     """Allow localhost/LAN targets only."""
     if E('ALLOW_REMOTE') == '1':
         return True
@@ -181,8 +189,18 @@ def local_ok(url, what, fatal=True):
     msg = f'{what} URL {url} is not local ({", ".join(bad) or "unresolvable"}); ALLOW_REMOTE=1 overrides'
     if fatal:
         die(msg)
-    log('   ' + msg)
+    if not quiet:
+        log('   ' + msg)
     return False
+
+
+def on_this_machine(url):
+    """True if the host of url is this machine (loopback)."""
+    try:
+        return all(ipaddress.ip_address(ai[4][0].split('%')[0]).is_loopback
+                   for ai in socket.getaddrinfo(urlparse(url).hostname or '', None))
+    except (OSError, ValueError):
+        return False
 
 
 def tail(path, n=25):
@@ -190,6 +208,38 @@ def tail(path, n=25):
         return '\n'.join(Path(path).read_text(errors='replace').splitlines()[-n:])
     except OSError:
         return ''
+
+
+# Stops a service started by digilector if digilector ends without its own clean-up (kill -9, OOM killer,
+# a second Ctrl+C at the wrong moment): it waits until its stdin, a pipe only digilector holds, is closed.
+GUARD = r'''
+import os, signal, sys, time
+pid = int(sys.argv[1])
+sys.stdin.buffer.read()
+try:
+    os.killpg(pid, signal.SIGTERM)
+    end = time.time() + 60
+    while time.time() < end:
+        time.sleep(0.5)
+        os.killpg(pid, 0)
+    os.killpg(pid, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+'''
+
+
+def guard(pid):
+    """Start the guard for the process group pid -> (guard process, write end of its pipe)."""
+    r, w = os.pipe()                 # not inherited by later child processes (PEP 446)
+    try:
+        g = subprocess.Popen([sys.executable, '-I', '-c', GUARD, str(pid)], stdin=r, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        os.close(w)
+        return None, None
+    finally:
+        os.close(r)
+    return g, w
 
 
 @contextmanager
@@ -207,6 +257,8 @@ def managed(name, cmd, cwd, ready, work, before_start=None):
         p = subprocess.Popen(cmd, shell=True, executable='/bin/bash', cwd=cwd or None,
                              env={**os.environ, **OFFLINE_ENV}, stdout=fh, stderr=subprocess.STDOUT,
                              start_new_session=True)
+    keep = E(f'{name}_SERVER_KEEP') == '1'
+    g, w = (None, None) if keep else guard(p.pid)
     t0, tmo = time.time(), float(E('SERVER_TIMEOUT', '900'))
     try:
         while not ready():
@@ -221,7 +273,7 @@ def managed(name, cmd, cwd, ready, work, before_start=None):
         log(f'   {name} server ready after {time.time() - t0:.0f} s')
         yield
     finally:
-        if p.poll() is None and E(f'{name}_SERVER_KEEP') != '1':
+        if p.poll() is None and not keep:
             os.killpg(p.pid, signal.SIGTERM)
             try:
                 p.wait(60)
@@ -229,6 +281,10 @@ def managed(name, cmd, cwd, ready, work, before_start=None):
                 os.killpg(p.pid, signal.SIGKILL)
                 p.wait()
             log(f'   {name} server stopped')
+        if g:                        # the service is gone: the guard is not needed any more
+            g.kill()
+            g.wait()
+            os.close(w)
 
 
 # ---------------------------------------------------------------- read PPTX
@@ -916,6 +972,56 @@ def tts_release(before=''):
         log(f'   freeing the VRAM failed: HTTP {code}: {api_error(data)}')
 
 
+def gpu_users():
+    """Processes on the GPU, largest first -> [(MiB, pid, command line)]; [] without nvidia-smi."""
+    try:
+        out = subprocess.run(['nvidia-smi', '--query-compute-apps=pid,process_name,used_memory',
+                              '--format=csv,noheader,nounits'], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    procs = []
+    for line in out.splitlines():
+        f = [x.strip() for x in line.split(',')]
+        if len(f) < 3 or not f[0].isdigit() or not f[-1].isdigit():
+            continue
+        try:
+            cmd = Path(f'/proc/{f[0]}/cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace').strip()
+        except OSError:                  # another container, or already gone
+            cmd = ''
+        procs.append((int(f[-1]), int(f[0]), (cmd or ','.join(f[1:-1]))[:120]))
+    return sorted(procs, reverse=True)
+
+
+_VRAM = None
+_VRAM_LOCK = threading.Lock()
+
+
+def vram_hint():
+    """audilekt found too little free VRAM for its speech model -> what holds the GPU: its processes (if
+    audilekt runs on this machine), an LLM or ComfyUI that still answers. Determined once: all TTS
+    threads fail at the same moment."""
+    global _VRAM
+    with _VRAM_LOCK:
+        if _VRAM is not None:
+            return _VRAM
+        lines = ['-> too little free VRAM for the speech model of audilekt: other programs use the GPU']
+        procs = gpu_users() if on_this_machine(tts_url()) else []
+        lines += [f'   PID {pid}: {mib / 1024:.1f} GiB  {cmd}' for mib, pid, cmd in procs[:8]]
+        if local_ok(llm_url(), 'LLM', fatal=False, quiet=True) and llm_up():
+            if E('LLM_SERVER') and E('LLM_SERVER_KEEP') == '1':
+                lines.append(f'-> an LLM answers at {llm_url()}: LLM_SERVER_KEEP=1 keeps it running after the matching')
+            else:
+                lines.append(f'-> an LLM answers at {llm_url()}: digilector only stops an LLM it started itself - stop '
+                             'it, or put its start command into LLM_SERVER (see digilector.env.example)')
+        if local_ok(comfy_url(), 'ComfyUI', fatal=False, quiet=True) and comfy_up():
+            lines.append(f'-> ComfyUI answers at {comfy_url()}: unload its models or stop it while the speech is made')
+        if not procs:
+            lines.append('-> nvidia-smi shows which processes use the GPU')
+        lines.append('-> free the VRAM, then start again: finished sentences come from the cache')
+        _VRAM = '\n'.join(lines)
+        return _VRAM
+
+
 def tts_speech(text, out):
     """One sentence via audilekt (POST /v1/audio/speech) -> out; returns X-Audilekt-Warning or ''."""
     url, tmo = tts_url(), float(E('TTS_TIMEOUT', '1500'))
@@ -926,9 +1032,12 @@ def tts_speech(text, out):
             die(f'TTS: no answer within {tmo:.0f} s (TTS_TIMEOUT) for: {text[:80]}')
         die(f'TTS service not reachable ({url}): {ex}')
     if code != 200:                  # 403 with a voice name: TTS is switched off in audilekt (enable_tts = 0)
-        hint = code == 403 and 'references' in speech_setup()[0]
-        die(f'TTS HTTP {code}: {api_error(data)}'
-            + ('\n-> set TTS_API_KEY to the api_token of audilekt' if hint else ''))
+        msg, hint = api_error(data), ''
+        if code == 403 and 'references' in speech_setup()[0]:
+            hint = '\n-> set TTS_API_KEY to the api_token of audilekt'
+        elif code == 503 and re.search(r'\d GB (frei|free)', msg):   # "... 51 GB frei, 85 GB nötig."
+            hint = '\n' + vram_hint()
+        die(f'TTS HTTP {code}: {msg}{hint}')
     if data[:4] != b'RIFF':
         die(f'TTS returned no WAV (HTTP {code}): {data[:200]!r}')
     out.write_bytes(data)
@@ -1224,16 +1333,40 @@ def avatar_kind():
     return 'photo' if suf in PHOTO_EXT else 'video'
 
 
+WORKFLOWS = Path(__file__).resolve().parent / 'comfyui'     # avatar_<name>.json, AVATAR_WORKFLOW=<name>
+H3_LICENSE = 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE'
+
+
+def workflow_names():
+    return sorted(f.stem.removeprefix('avatar_') for f in WORKFLOWS.glob('avatar_*.json'))
+
+
 def workflow_path():
-    return Path(E('AVATAR_WORKFLOW') or Path(__file__).resolve().parent / 'comfyui' / 'avatar_longcat.json')
+    """AVATAR_WORKFLOW: a name (comfyui/avatar_<name>.json) or the path of a workflow."""
+    w = E('AVATAR_WORKFLOW') or 'longcat'
+    return WORKFLOWS / f'avatar_{w}.json' if re.fullmatch(r'[\w-]+', w) else Path(w).expanduser()
+
+
+def avatar_profile(wf):
+    """What the model of a workflow can do: MiniMax H3 is trained on clips of 124 to 362 frames at 24 fps
+    (5.2 to 15 s) and moves the mouth a little ahead of the speech -> {'name', 'chunk' (s), 'max' (s, 0 =
+    no limit), 'min' (s: a shorter piece is animated with silence after its speech, the clip cut again),
+    'offset' (s)}."""
+    if any(n['class_type'].startswith(('MiniMaxH3', 'H3Audio')) for n in wf.values()):
+        return {'name': 'MiniMax H3', 'chunk': 14.0, 'max': 15.0, 'min': 5.16, 'offset': 0.25}
+    return {'name': '', 'chunk': 120.0, 'max': 0.0, 'min': 0.0, 'offset': 0.0}
 
 
 def load_workflow():
-    """AVATAR_WORKFLOW, a ComfyUI workflow in API format -> (workflow, photo node, speech node, cache key).
-    The photo goes into the node titled "digilector image", else into the only LoadImage node, the speech
-    into the node titled "digilector audio", else into the only LoadAudio node."""
-    p = workflow_path().expanduser()
+    """AVATAR_WORKFLOW, a ComfyUI workflow in API format -> {wf, img (photo node), aud (speech node),
+    key (cache key), profile}. The photo goes into the node titled "digilector image", else into the only
+    LoadImage node, the speech into the node titled "digilector audio", else into the only LoadAudio node."""
+    p = workflow_path()
     if not p.is_file():
+        w = E('AVATAR_WORKFLOW')
+        if w and re.fullmatch(r'[\w-]+', w):
+            die(f"unknown avatar workflow {w!r} (AVATAR_WORKFLOW): {', '.join(workflow_names()) or 'none'} "
+                f'(comfyui/avatar_<name>.json) or the path of a workflow in API format')
         die(f'ComfyUI workflow not found: {p} (AVATAR_WORKFLOW)')
     try:
         wf = json.loads(p.read_text(encoding='utf-8'))
@@ -1258,7 +1391,8 @@ def load_workflow():
     # cache key: what changes the video - not the titles, not the example files the workflow was saved with
     plain = json.loads(json.dumps({k: {'class_type': n['class_type'], 'inputs': n['inputs']} for k, n in wf.items()}))
     plain[img]['inputs']['image'] = plain[aud]['inputs']['audio'] = ''
-    return wf, img, aud, hsh(json.dumps(plain, sort_keys=True))
+    return {'wf': wf, 'img': img, 'aud': aud, 'key': hsh(json.dumps(plain, sort_keys=True)),
+            'profile': avatar_profile(wf)}
 
 
 def title(n):
@@ -1311,6 +1445,13 @@ def comfy_upload(name, data):
         die(f'ComfyUI refused the upload of {name}: HTTP {code}: {resp[:300]!r}')
 
 
+# where the nodes of the shipped workflows come from (prefix of the class name)
+NODE_PACKS = (('LongCatAvatar', 'the node pack "LongCat Avatar Native" (ComfyUI-Manager)'),
+              ('H3Audio', 'the node pack comfyui-h3-audio-drive-auto (git clone into ComfyUI/custom_nodes, '
+                          'see README)'),
+              ('MiniMaxH3', 'the MiniMax H3 nodes (update ComfyUI)'))
+
+
 def comfy_problem(data):
     """Answer of a refused POST /prompt ({"error": ..., "node_errors": ...}) -> readable text with a hint."""
     try:
@@ -1337,8 +1478,10 @@ def comfy_problem(data):
     msg = '\n'.join(x for x in lines if x) or '(no details)'
     # older ComfyUI: "node X does not exist", newer: type missing_node_type, "... may not be installed"
     if 'missing_node_type' in types or 'does not exist' in msg or 'not be installed' in msg:
-        msg += ('\n-> a node pack is missing in ComfyUI (comfyui/avatar_longcat.json needs "LongCat Avatar Native" '
-                'from the ComfyUI-Manager), restart ComfyUI after installing it')
+        need = [what for prefix, what in NODE_PACKS if prefix in msg]
+        msg += ('\n-> ComfyUI lacks ' + ' and '.join(need) if need else
+                '\n-> a node pack is missing in ComfyUI (install it, e.g. with the ComfyUI-Manager)')
+        msg += ', restart ComfyUI afterwards'
     elif 'value_not_in_list' in types or 'not in' in msg:
         msg += '\n-> a model file is missing in ComfyUI/models or has another name, see README (Avatar)'
     return msg
@@ -1461,33 +1604,53 @@ def comfy_free():
         pass
 
 
-def cut_frames(times, nframes, limit):
+def cut_frames(times, nframes, limit, most=0):
     """Where the speech of a slide longer than `limit` frames is cut for the avatar: in the middle of
-    pauses between sentences, into pieces of about equal length -> frame numbers within the slide."""
-    if limit <= 0 or nframes <= limit or len(times) < 2:
-        return []
-    pauses = [round((a[1] + b[0]) / 2 * FPS) for a, b in zip(times, times[1:])]
-    k, cuts = -(-nframes // limit), []
-    for j in range(1, k):
-        left = [c for c in pauses if c > (cuts[-1] if cuts else 0)]
-        if not left:
-            break
-        cuts.append(min(left, key=lambda c: abs(c - j * nframes / k)))
+    pauses between sentences, into pieces of about equal length. A piece still longer than `most` frames
+    (one long sentence; the model cannot make longer clips) is cut into equal parts -> frame numbers
+    within the slide."""
+    cuts = []
+    if 0 < limit < nframes and len(times) > 1:
+        pauses = [round((a[1] + b[0]) / 2 * FPS) for a, b in zip(times, times[1:])]
+        k = -(-nframes // limit)
+        for j in range(1, k):
+            left = [c for c in pauses if c > (cuts[-1] if cuts else 0)]
+            if not left:
+                break
+            cuts.append(min(left, key=lambda c: abs(c - j * nframes / k)))
+    if most > 0:
+        edges, cuts = [0, *cuts, nframes], []
+        for a, b in zip(edges, edges[1:]):
+            n = -(-(b - a) // most)
+            cuts += [a + (b - a) * j // n for j in range(1, n)] + [b]
+        cuts.pop()
     return cuts
 
 
-def avatar_pieces(items, narration):
-    """The narration in pieces for ComfyUI: one per slide, slides longer than AVATAR_CHUNK seconds cut in
-    pauses -> [{slide, frame (first frame in the video), n (frames), pcm}]."""
+def seconds(k, default):
     try:
-        limit = round(float(E('AVATAR_CHUNK', '120')) * FPS)
+        return float(E(k) or default)
     except ValueError:
-        die(f"AVATAR_CHUNK must be a number of seconds, not {E('AVATAR_CHUNK')!r}")
+        die(f'{k} must be a number of seconds, not {E(k)!r}')
+
+
+def avatar_pieces(items, narration, prof):
+    """The narration in pieces for ComfyUI: one per slide, slides longer than AVATAR_CHUNK seconds cut in
+    pauses, none longer than the model can animate, none shorter (silence appended) -> [{slide, frame
+    (first frame in the video), n (frames), pcm}]."""
+    chunk = seconds('AVATAR_CHUNK', prof['chunk'])
+    if prof['max'] and chunk > prof['max']:
+        log(f"   AVATAR_CHUNK={chunk:g}: {prof['name']} animates at most {prof['max']:g} s at once, "
+            f"pieces of up to {prof['max']:g} s")
+        chunk = prof['max']
+    limit, most, least = round(chunk * FPS), round(prof['max'] * FPS), round(prof['min'] * SR) * 2
     out, f0 = [], 0
     for it, audio in zip(items, narration):
-        cuts = [0, *cut_frames(it['times'], it['nframes'], limit), it['nframes']]
+        cuts = [0, *cut_frames(it['times'], it['nframes'], limit, most), it['nframes']]
         for a, b in zip(cuts, cuts[1:]):
-            out.append({'slide': it['idx'], 'frame': f0 + a, 'n': b - a, 'pcm': audio[a * SPF * 2:b * SPF * 2]})
+            pcm = audio[a * SPF * 2:b * SPF * 2]
+            out.append({'slide': it['idx'], 'frame': f0 + a, 'n': b - a,
+                        'pcm': pcm + bytes(max(0, least - len(pcm)))})
         f0 += it['nframes']
     return out
 
@@ -1495,8 +1658,8 @@ def avatar_pieces(items, narration):
 def make_avatar(photo, items, narration, work, wfl):
     """ComfyUI animates the photo with every piece of the narration; cached in WORK/avatar by workflow,
     photo and speech, so a changed slide only costs its own pieces -> the pieces with their video."""
-    wf, img, aud, wkey = wfl
-    pieces = avatar_pieces(items, narration)
+    wf, img, aud, wkey = wfl['wf'], wfl['img'], wfl['aud'], wfl['key']
+    pieces = avatar_pieces(items, narration, wfl['profile'])
     d = work / 'avatar'
     d.mkdir(exist_ok=True)
     pkey = fhash(photo)
@@ -1536,9 +1699,10 @@ def make_avatar(photo, items, narration, work, wfl):
     return pieces
 
 
-def avatar_track(pieces, work, venc):
+def avatar_track(pieces, work, venc, prof):
     """Every piece at the frame rate of the video and exactly as long as its speech (a clip that is too
-    short holds its last frame) -> list for ffmpeg's concat demuxer."""
+    short holds its last frame), AVATAR_OFFSET seconds later -> list for ffmpeg's concat demuxer."""
+    shift = round(seconds('AVATAR_OFFSET', prof['offset']) * FPS)
     d = work / 'avatar_clips'
     d.mkdir(exist_ok=True)
     wh = run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
@@ -1547,17 +1711,20 @@ def avatar_track(pieces, work, venc):
         w, h = (int(v) // 2 * 2 for v in wh[:2])
     except ValueError:
         die(f"no video in {pieces[0]['file']}")
+    # later: the first frame is held at the start; earlier: the first frames are dropped
+    vf = (f'fps={FPS},' + (f'trim=start_frame={-shift},setpts=PTS-STARTPTS,' if shift < 0 else '')
+          + f'scale={w}:{h},setsar=1,tpad=' + (f'start_mode=clone:start={shift}:' if shift > 0 else '')
+          + 'stop_mode=clone:stop=-1')
     short = []
 
     def clip(p):
-        out = d / f"{hsh(p['file'].name, p['n'], FPS, w, h, venc)}.mp4"
+        out = d / f"{hsh(p['file'].name, p['n'], FPS, w, h, venc, *([shift] if shift else []))}.mp4"
         if not out.exists():
             dur = run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', p['file']])
             if re.fullmatch(r'[\d.]+', dur.strip()) and float(dur) < p['n'] / FPS - 0.5:
                 short.append(p)
             tmp = out.with_name(out.stem + '.tmp.mp4')
-            run(['ffmpeg', '-y', '-v', 'error', '-i', p['file'], '-vf',
-                 f'fps={FPS},scale={w}:{h},setsar=1,tpad=stop_mode=clone:stop=-1', '-frames:v', p['n'],
+            run(['ffmpeg', '-y', '-v', 'error', '-i', p['file'], '-vf', vf, '-frames:v', p['n'],
                  *venc_args(venc, still=False), '-an', tmp])
             tmp.rename(out)
         return out
@@ -1579,9 +1746,11 @@ def avatar_track(pieces, work, venc):
 # ---------------------------------------------------------------- main
 
 def main():
-    """Ctrl+C, kill and a cancel in the web UI end the run cleanly: services started by digilector are
-    stopped on the way out, TTS requests still in flight are not waited for."""
+    """Ctrl+C, kill, the end of the SSH session and a cancel in the web UI end the run cleanly: services
+    started by digilector are stopped on the way out, TTS requests still in flight are not waited for."""
     signal.signal(signal.SIGTERM, signal.default_int_handler)
+    if signal.getsignal(signal.SIGHUP) == signal.SIG_DFL:     # not under nohup
+        signal.signal(signal.SIGHUP, signal.default_int_handler)
     try:
         run_deck()
     except KeyboardInterrupt:
@@ -1607,6 +1776,14 @@ def run_deck():
     if avatar == 'photo':            # check the workflow now, not after the TTS stage
         wfl = load_workflow()
         local_ok(comfy_url(), 'ComfyUI')
+        prof = wfl['profile']
+        seconds('AVATAR_CHUNK', 0)
+        seconds('AVATAR_OFFSET', 0)
+        log(f"   avatar: {workflow_path().name}" + (f" ({prof['name']})" if prof['name'] else ''))
+        if prof['name'] == 'MiniMax H3':
+            log('   NOTE: MiniMax H3 is under the MiniMax H3 Community License, which excludes the EU, the UK, '
+                'South Korea and the US: neither the model nor the videos made with it may be used there; '
+                f'commercial use may need a license from MiniMax. Check the license: {H3_LICENSE}')
     ns = 7 if avatar == 'photo' else 6
 
     log(f'1/{ns} reading PPTX')
@@ -1798,7 +1975,7 @@ def run_deck():
     if avatar == 'photo':
         log(f'5/{ns} animating the avatar')
         track = avatar_track(make_avatar(Path(E('AVATAR')).expanduser().resolve(), items, narration, work, wfl),
-                             work, venc)
+                             work, venc, wfl['profile'])
 
     log(f'{ns - 1}/{ns} rendering slide clips')
     dot = make_dot(work)

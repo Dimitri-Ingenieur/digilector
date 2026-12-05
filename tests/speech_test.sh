@@ -29,8 +29,10 @@ done
 
 LOG="$OUT/calls.jsonl"
 : > "$LOG"
-FAKE_PID=
-cleanup() { if [ -n "$FAKE_PID" ]; then kill "$FAKE_PID" 2>/dev/null; wait "$FAKE_PID" 2>/dev/null; fi; }
+FAKE_PID= LLM_PID=
+cleanup() {
+  for p in $FAKE_PID $LLM_PID; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
+}
 trap cleanup EXIT
 python3 "$ROOT/tests/fake_speech_server.py" --port "$SP" --log "$LOG" > fake_speech.out 2>&1 &
 FAKE_PID=$!
@@ -215,12 +217,81 @@ expect "11 aborts" 1 "$((RC != 0))"
 has "11 message of audilekt in the output" \
   "TTS HTTP 503: Das Sprachmodell konnte in 120 s nicht starten: eine Transkription läuft." run10.log
 closed "11 started service stopped after the abort" "$SP2"
+if grep -qF "too little free VRAM" run10.log; then fail "11 no VRAM hint for a busy GPU"; else ok "11 no VRAM hint for a busy GPU"; fi
+
+echo "== 11b audilekt finds too little free VRAM, an LLM still runs"
+python3 "$ROOT/tests/fake_llm_server.py" --port "$LP" --log "$OUT/llm_extra.jsonl" > fake_llm.out 2>&1 &
+LLM_PID=$!
+for _ in $(seq 50); do port_open "$LP" && break; sleep 0.1; done
+mkdir -p bin
+printf '#!/bin/sh\necho "%s, python3, 40960"\necho "99999999, [Not Found], 2048"\n' "$LLM_PID" > bin/nvidia-smi
+chmod +x bin/nvidia-smi
+dl run10b TTS_VOICE=test TTS_TEMP=0.25 TTS_URL="http://127.0.0.1:$SP2/v1/audio/speech" TTS_SERVER="$START" \
+  FAKE_STATUS=503vram LLM_URL="http://127.0.0.1:$LP/v1" PATH="$OUT/bin:$PATH"
+expect "11b aborts" 1 "$((RC != 0))"
+has "11b message of audilekt" "TTS HTTP 503: Das Sprachmodell konnte in 120 s nicht starten: 51 GB frei, 85 GB nötig." run10b.log
+has "11b what it means" "-> too little free VRAM for the speech model of audilekt: other programs use the GPU" run10b.log
+hasre "11b the GPU processes, largest first, with their command line" \
+  "PID $LLM_PID: 40\.0 GiB  python3 .*fake_llm_server\.py --port $LP" run10b.log
+has "11b a process of another container with its name" "PID 99999999: 2.0 GiB  [Not Found]" run10b.log
+has "11b the LLM that still answers" "-> an LLM answers at http://127.0.0.1:$LP/v1: digilector only stops an LLM it started itself" run10b.log
+if grep -qF "nvidia-smi shows" run10b.log; then fail "11b no nvidia-smi advice next to the list"; else ok "11b no nvidia-smi advice next to the list"; fi
+expect "11b hint only once, though all sentences failed together" 1 "$(grep -cF 'too little free VRAM' run10b.log)"
+kill "$LLM_PID" 2>/dev/null; wait "$LLM_PID" 2>/dev/null
+dl run10c TTS_VOICE=test TTS_TEMP=0.25 FAKE_STATUS=503vram TTS_URL="http://127.0.0.1:$SP2/v1/audio/speech" \
+  TTS_SERVER="$START" LLM_URL="http://127.0.0.1:$NP/v1" PATH="$OUT/bin:$PATH"
+has "11b without an LLM: hint still there" "-> too little free VRAM" run10c.log
+if grep -qF "an LLM answers" run10c.log; then fail "11b without an LLM: no LLM line"; else ok "11b without an LLM: no LLM line"; fi
 
 echo "== 12 TTS_API_KEY"
 dl run11 TTS_VOICE=test TTS_TEMP=0.2 TTS_API_KEY=geheim
 expect "12 digilector run" 0 "$RC"
 expect "12 Authorization: Bearer geheim on every request" True \
   "$(q 'len(sp) > 0 and all(x["authorization"] == "Bearer geheim" for x in c)')"
+
+# bg NAME [VAR=value ...]: like dl, in the background with MAP=llm and a slow LLM started by digilector;
+# returns once the LLM answers, digilector's PID in DPID
+bg() {
+  local name=$1
+  shift
+  rm -rf demo_digilector/map_cache
+  env TTS=speech MAP=llm STOP_AFTER=tts TTS_VOICE=test TTS_URL="http://127.0.0.1:$SP/v1/audio/speech" \
+    LLM_URL="http://127.0.0.1:$LP/v1" FAKE_LLM_DELAY=30 \
+    LLM_SERVER="exec python3 '$ROOT/tests/fake_llm_server.py' --port $LP --log '$LOG'" "$@" \
+    python3 "$ROOT/digilector.py" demo.pptx -o demo.mp4 --notes notes.txt > "$name.log" 2>&1 &
+  DPID=$!
+  for _ in $(seq 100); do port_open "$LP" && break; sleep 0.1; done
+  sleep 1
+}
+# gone PORT: wait up to 15 s until nothing listens on PORT any more
+gone() { for _ in $(seq 150); do port_open "$1" || return 0; sleep 0.1; done; }
+
+echo "== 13 digilector killed with kill -9 while its LLM runs"
+bg run12
+kill -9 "$DPID"
+wait "$DPID" 2>/dev/null
+gone "$LP"
+closed "13 the guard stopped the LLM" "$LP"
+
+echo "== 14 SSH session ended (SIGHUP) while its LLM runs"
+bg run13
+kill -HUP "$DPID"
+wait "$DPID"
+expect "14 digilector ends with code 130" 130 "$?"
+has "14 it stopped the LLM itself" "LLM server stopped" run13.log
+has "14 and says why it ended" "[digilector] interrupted" run13.log
+closed "14 LLM port free" "$LP"
+
+echo "== 15 under nohup SIGHUP changes nothing, SIGTERM ends the run cleanly"
+bg run14 nohup
+kill -HUP "$DPID"
+sleep 1
+if kill -0 "$DPID" 2>/dev/null; then ok "15 still running after SIGHUP"; else fail "15 still running after SIGHUP"; fi
+kill -TERM "$DPID"
+wait "$DPID"
+expect "15 SIGTERM: code 130" 130 "$?"
+has "15 LLM stopped" "LLM server stopped" run14.log
+closed "15 LLM port free" "$LP"
 
 if [ "$FAILED" -gt 0 ]; then
   echo "$FAILED checks failed, logs in $OUT"

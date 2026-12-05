@@ -63,7 +63,7 @@ CHOICES = {
     'SUBS': ('soft', 'burn', 'off'),
     'SUB_LANG': ('ger', 'eng', 'rus', 'fra', 'spa', 'ita'),
     'SIZE': tuple(SIZES),
-    'FPS': ('25', '30', '50', '60'),
+    'FPS': ('24', '25', '30', '50', '60'),
     'AI_LABEL_POS': ('', 'bl', 'tl', 'tr', 'br'),
     'AVATAR_POS': ('br', 'bl', 'tr', 'tl'),
 }
@@ -77,20 +77,65 @@ KINDS = {'.pptx': 'deck', '.pdf': 'pdf', '.txt': 'notes', '.md': 'notes',
          **dict.fromkeys(('.mp4', '.mov', '.m4v', '.webm', '.mkv', *PHOTOS), 'avatar')}
 
 
-def workflow():
-    """The ComfyUI workflow digilector uses for a photo (AVATAR_WORKFLOW)."""
-    return Path(os.path.expanduser(E('AVATAR_WORKFLOW'))) if E('AVATAR_WORKFLOW') \
-        else HERE / 'comfyui' / 'avatar_longcat.json'
+# Avatar models: the ComfyUI workflows in comfyui/avatar_<name>.json (digilector: AVATAR_WORKFLOW=<name>);
+# shown with these labels, notes and license warnings, others by their name
+H3_WARNING = ('Lizenzhinweis: MiniMax H3 steht unter der MiniMax H3 Community License. Sie schließt die EU, das '
+              'Vereinigte Königreich, Südkorea und die USA aus: Dort dürfen weder das Modell noch die damit '
+              'erzeugten Videos genutzt werden. Für kommerzielle Nutzung kann eine eigene Lizenz von MiniMax nötig '
+              'sein. Bitte vor der Nutzung die Lizenz lesen.')
+MODELS = {
+    'longcat': {'label': 'LongCat-Video-Avatar 1.6', 'note': 'Für sprechende Porträts gemacht, MIT-Lizenz.'},
+    'h3': {'label': 'MiniMax H3', 'note': 'Allgemeines Videomodell mit Ton, Abschnitte bis 15 Sekunden.',
+           'warning': H3_WARNING, 'license': 'https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE'},
+}
+CUSTOM = 'custom'                     # the workflow file in AVATAR_WORKFLOW
+
+
+def custom_workflow():
+    w = E('AVATAR_WORKFLOW')
+    return '' if not w or re.fullmatch(r'[\w-]+', w) else w
+
+
+def avatar_models():
+    """The avatar models to choose from -> {id: {label, note, warning?, license?}}, known ones first."""
+    names = [f.stem.removeprefix('avatar_') for f in (HERE / 'comfyui').glob('avatar_*.json')]
+    names.sort(key=lambda n: (list(MODELS).index(n) if n in MODELS else len(MODELS), n))
+    out = {n: {'label': n, 'note': '', **MODELS.get(n, {})} for n in names}
+    if custom_workflow():
+        out[CUSTOM] = {'label': f'Eigener Workflow ({Path(custom_workflow()).name})', 'note': ''}
+    return out
+
+
+def default_model():
+    """AVATAR_WORKFLOW of the service (a name or a path), else LongCat."""
+    models, w = avatar_models(), E('AVATAR_WORKFLOW')
+    if custom_workflow():
+        return CUSTOM
+    return w if w in models else 'longcat' if 'longcat' in models else next(iter(models), '')
+
+
+def workflow(model):
+    """The ComfyUI workflow of an avatar model."""
+    if model == CUSTOM:
+        return Path(os.path.expanduser(custom_workflow()))
+    return HERE / 'comfyui' / f'avatar_{model}.json'
 
 
 def is_photo(name):
     return Path(name).suffix.lower() in PHOTOS
 
 
-def check_photo(name):
-    """A photo as avatar needs the ComfyUI workflow -> ValueError for the page."""
-    if is_photo(name) and not workflow().is_file():
-        raise ValueError(f'Für ein Foto als Avatar fehlt der ComfyUI-Workflow {workflow()} (AVATAR_WORKFLOW).')
+def check_model(model):
+    if model not in avatar_models():
+        raise ValueError(f'Unbekanntes Avatar-Modell: {str(model)[:40]}')
+    return model
+
+
+def check_photo(name, model):
+    """A photo as avatar needs the ComfyUI workflow of its model -> ValueError for the page."""
+    if is_photo(name) and not (model and workflow(model).is_file()):
+        raise ValueError(f'Für ein Foto als Avatar fehlt der ComfyUI-Workflow {workflow(model or "longcat")} '
+                         '(AVATAR_WORKFLOW).')
 
 
 def color(v, d='#e53935'):
@@ -108,6 +153,7 @@ def defaults():
     d['HL_COLOR'] = color(E('HL_COLOR'))
     d['AI_LABEL'] = E('AI_LABEL')
     d['voice'] = E('TTS_VOICE') or (SAMPLE if E('TTS_REF_WAV') else '')
+    d['AVATAR_MODEL'] = default_model()
     return d
 
 
@@ -133,6 +179,8 @@ def clean_params(p):
     if not out['HL_COLOR']:
         raise ValueError('Die Farbe ist ungültig.')
     out['AI_LABEL'] = ' '.join(str(p.get('AI_LABEL', d['AI_LABEL'])).split())[:80]
+    model = str(p.get('AVATAR_MODEL') or d['AVATAR_MODEL'])
+    out['AVATAR_MODEL'] = check_model(model) if avatar_models() else ''
     voice = str(p.get('voice', d['voice']))
     if E('TTS', 'speech') != 'speech':
         voice = ''
@@ -323,6 +371,9 @@ def job_env(job, more_waiting):
         env['TTS_VOICE'], env['TTS_REF_WAV'] = p['voice'], ''
     if job.avatar:
         env['AVATAR'] = str(job.dir / avatar_file(job.avatar))
+    model = p.get('AVATAR_MODEL') or default_model()     # jobs from before the choice: the service's model
+    if model and model != CUSTOM:
+        env['AVATAR_WORKFLOW'] = model
     if job.retry_warned:
         env['TTS_RETRY_WARNED'] = '1'
     if more_waiting:
@@ -656,7 +707,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ['api', 'config']:
                 return self.send(200, {'title': TITLE, 'keep_days': KEEP_DAYS, 'max_upload_mb': MAX_UPLOAD_MB,
                                        'tts': E('TTS', 'speech'), 'defaults': defaults(),
-                                       'sample': Path(E('TTS_REF_WAV')).name if E('TTS_REF_WAV') else ''})
+                                       'sample': Path(E('TTS_REF_WAV')).name if E('TTS_REF_WAV') else '',
+                                       'models': [{'id': k, **v} for k, v in avatar_models().items()]})
             if parts == ['api', 'state']:
                 with LOCK:
                     jobs = sorted(JOBS.values(), key=lambda j: j.created, reverse=True)
@@ -803,8 +855,8 @@ class Handler(BaseHTTPRequestHandler):
         for kind in ('deck', 'pdf', 'notes', 'avatar'):
             if files.get(kind) and (STAGED.get(files[kind]) or {}).get('kind') != kind:
                 raise ValueError('Eine hochgeladene Datei fehlt, bitte noch einmal wählen.')
-        if files.get('avatar'):
-            check_photo(STAGED[files['avatar']]['name'])     # before the job folder is made
+        if files.get('avatar'):                               # before the job folder is made
+            check_photo(STAGED[files['avatar']]['name'], params['AVATAR_MODEL'])
         now = time.time()
         job = Job(id=f'{int(now * 1000):x}-{secrets.token_hex(3)}', created=now, params=params)
         job.dir.mkdir(parents=True)
@@ -823,18 +875,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send(201, data)
 
     def rerun(self, job, body):
-        """Run a finished job again: settings (params), avatar (upload id or null) and/or retry_warned."""
+        """Run a finished job again: settings (params), avatar (upload id or null), the avatar model
+        (model) and/or retry_warned."""
         with LOCK:
             if job.status in ACTIVE:
                 return self.problem(409, 'Der Auftrag läuft noch.')
-            if 'params' in body:
-                job.params = clean_params(body['params'])
+            params = clean_params(body['params']) if 'params' in body else dict(job.params)
+            if 'model' in body:
+                params['AVATAR_MODEL'] = check_model(body['model'])
             if 'avatar' in body:
                 uid = body['avatar']
                 if uid and (STAGED.get(uid) or {}).get('kind') != 'avatar':
                     raise ValueError('Der Avatar fehlt, bitte noch einmal wählen.')
                 if uid:
-                    check_photo(STAGED[uid]['name'])
+                    check_photo(STAGED[uid]['name'], params.get('AVATAR_MODEL') or default_model())
+            elif job.avatar and 'model' in body:
+                check_photo(job.avatar, params['AVATAR_MODEL'])
+            job.params = params
+            if 'avatar' in body:
                 dest = job.dir / avatar_file(STAGED[uid]['name']) if uid else None
                 for old in job.dir.glob('avatar.*'):
                     if old != dest:
@@ -872,18 +930,22 @@ class Server(ThreadingHTTPServer):
 
 
 def shutdown(*_):
-    """Ctrl+C and SIGTERM: stop the running digilector cleanly; its job runs again after the restart."""
+    """Ctrl+C, SIGTERM and the end of the SSH session: stop the running digilector cleanly (it stops the
+    services it started, which can take a minute); its job runs again after the restart."""
     global STOPPING
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    print(f'\n{TITLE} wird beendet.', flush=True)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_IGN)
+    try:
+        print(f'\n{TITLE} wird beendet.', flush=True)
+    except OSError:                            # terminal gone
+        pass
     STOPPING = True
     for job in list(JOBS.values()):
         p = job.proc
         if p is not None and p.poll() is None:
             try:
                 os.killpg(p.pid, signal.SIGINT)
-                p.wait(30)
+                p.wait(90)
             except subprocess.TimeoutExpired:
                 os.killpg(p.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -905,6 +967,8 @@ def main():
         sys.exit(f'{TITLE}: port {PORT} on {HOST}: {ex}')
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
+    if signal.getsignal(signal.SIGHUP) == signal.SIG_DFL:     # not under nohup
+        signal.signal(signal.SIGHUP, shutdown)
     refresh_status()
     for target in (worker, housekeeping, status_loop):
         threading.Thread(target=target, daemon=True).start()
