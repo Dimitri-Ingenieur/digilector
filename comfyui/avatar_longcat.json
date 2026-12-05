@@ -9,7 +9,7 @@
   "2": {
     "class_type": "CLIPLoader",
     "inputs": {
-      "clip_name": "umt5_xxl_bf16.safetensors",
+      "clip_name": "umt5_xxl_fp16.safetensors",
       "type": "wan"
     },
     "_meta": {"title": "Load CLIP"}

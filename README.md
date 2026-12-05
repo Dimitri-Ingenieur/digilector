@@ -331,8 +331,11 @@ given speech, any length (it continues segment by segment), the face stays the o
      diffusion_models/longcat-video-avatar/longcat_video_avatar_1.6_bf16.safetensors \
      loras/longcat-video-avatar/longcat_video_avatar_1.6_dmd_lora_bf16.safetensors \
      loras/longcat-video-avatar/longcat_video_avatar_1.6_opsd_lora_bf16.safetensors \
-     audio_encoders/whisper_large_v3_encoder_fp16.safetensors \
-     text_encoders/umt5_xxl_bf16.safetensors vae/wan_2.1_vae.safetensors
+     audio_encoders/whisper_large_v3_encoder_fp16.safetensors
+   hf download Comfy-Org/Wan_2.1_ComfyUI_repackaged --local-dir . \
+     split_files/text_encoders/umt5_xxl_fp16.safetensors split_files/vae/wan_2.1_vae.safetensors
+   mv split_files/text_encoders/umt5_xxl_fp16.safetensors text_encoders/
+   mv split_files/vae/wan_2.1_vae.safetensors vae/
    ```
 
    Text encoder and VAE are the ones of Wan 2.1. If yours have other names, or you take a smaller
