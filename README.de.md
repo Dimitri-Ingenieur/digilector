@@ -37,9 +37,12 @@ localhost oder im LAN.
 - **Exakt synchron:** TTS pro Satz, bildgenaues Audio/Video, Untertitel (SRT + MP4-Spur),
   Lautheitsnormalisierung.
 - **Schnelle Wiederholungen:** TTS pro Satz und Video pro Folie im Cache, nur Änderungen werden neu berechnet.
-- **GPU-schonend:** startet TTS- und LLM-Dienst nur bei Bedarf und beendet sie danach; audilekt gibt
-  seinen VRAM vor dem LLM-Start und nach der TTS-Phase frei, jede Phase bekommt den ganzen VRAM.
-- **Avatar (optional):** Talking-Head-Video aus der Tonspur einblenden.
+- **GPU-schonend:** startet TTS, LLM und ComfyUI nur bei Bedarf und beendet sie danach; audilekt gibt
+  seinen VRAM frei, bevor das LLM oder das Avatar-Modell startet, und nach der TTS-Phase, jede Phase
+  bekommt den ganzen VRAM.
+- **Avatar (optional):** Ein Porträtfoto spricht in einer Ecke mit – lokal in ComfyUI mit
+  [LongCat-Video-Avatar](https://huggingface.co/meituan-longcat/LongCat-Video-Avatar-1.6) animiert,
+  Folie für Folie und im Cache – oder ein fertiges Talking-Head-Video wird eingeblendet.
 - **Weboberfläche:** Foliensatz im Browser hochladen (auch vom Smartphone), Stimme und Markierung
   wählen, den Fortschritt verfolgen, das MP4 herunterladen.
 - **Als KI-erzeugt gekennzeichnet:** Jedes Video trägt einen Hinweis in den Metadaten, `AI_LABEL`
@@ -79,8 +82,9 @@ du durch Zuschauen und Zuhören lernen kannst.
 2. PDF → PNG rendern (LibreOffice, Poppler), Textzeilen-Boxen aus dem PDF übernehmen.
 3. Notizen in Sätze zerlegen, jeden Satz einem Element zuordnen (LLM, Stichworte oder Marker).
 4. Jeden Satz synthetisieren (audilekt), Tonspur pro Folie mit Pausen bauen → exakte Zeiten.
-5. Jede Folie mit FFmpeg rendern (`drawbox`, `overlay` + `sendcmd`), aneinanderhängen, Ton und
-   Untertitel einbinden.
+5. Wahlweise das Porträtfoto in ComfyUI mit der Tonspur animieren, ein Stück pro Folie.
+6. Jede Folie mit FFmpeg rendern (`drawbox`, `overlay` + `sendcmd`), aneinanderhängen, den Avatar
+   einblenden, Ton und Untertitel einbinden.
 
 ## Voraussetzungen
 
@@ -88,6 +92,8 @@ du durch Zuschauen und Zuhören lernen kannst.
 - Stimme: [audilekt](https://github.com/Dimitri-Ingenieur/audilekt) mit Drama 3 (NVIDIA-GPU mit
   ≥ 48 GB VRAM) – oder jede andere TTS über `TTS=cmd`
 - Zuordnung (optional): lokaler OpenAI-kompatibler LLM-Server; ein multimodales Modell ermöglicht `LLM_VISION=1`
+- Foto-Avatar (optional): [ComfyUI](https://github.com/comfyanonymous/ComfyUI) mit dem Node-Paket
+  LongCat Avatar Native und seinen Modellen (rund 45 GB), siehe [Avatar](#avatar-optional)
 - Deutsche und englische Sprechertexte (die Satztrennung kennt beide)
 
 ## Installation
@@ -120,7 +126,8 @@ schicken; audilekt nimmt das nur von localhost an oder mit seinem Token (`TTS_AP
 ```bash
 tests/smoke_test.sh            # baut examples/demo_deck.py und rendert es mit Platzhalter-Ton
 tests/speech_test.sh           # der audilekt-Client gegen ein Fake-audilekt und ein Fake-LLM
-tests/web_test.sh              # die Weboberfläche gegen ein Fake-audilekt
+tests/avatar_test.sh           # der Foto-Avatar gegen ein Fake-ComfyUI
+tests/web_test.sh              # die Weboberfläche gegen ein Fake-audilekt und ein Fake-ComfyUI
 ```
 
 ## Benutzung
@@ -164,8 +171,8 @@ Fortschritt verfolgen, das Video ansehen und herunterladen.
 ```
 
 - **Hochladen:** die PPTX mit Sprechernotizen, dazu wahlweise der PDF-Export aus PowerPoint, ein
-  Sprechertext (`.txt`, „--- 3“ je Folie) und ein Avatar-Video. Mehrere Foliensätze auf einmal werden
-  zu mehreren Aufträgen.
+  Sprechertext (`.txt`, „--- 3“ je Folie) und als Avatar ein Porträtfoto oder ein Talking-Head-Video.
+  Mehrere Foliensätze auf einmal werden zu mehreren Aufträgen.
 - **Einstellungen:** Stimme (aus `voices/` von audilekt), Markierungsstil und -farbe, Zuordnung,
   Untertitel, Videoformat; unter „Weitere Einstellungen“ KI-Hinweis, Ecke und Höhe des Avatars,
   Bildrate, Sprache der Untertitel und Pausen. Die Vorgaben kommen aus `digilector.env`, deine
@@ -176,8 +183,10 @@ Fortschritt verfolgen, das Video ansehen und herunterladen.
 - **Ergebnis:** auf der Seite abspielen, MP4, Untertitel, Tonspur und Zuordnung (Satz → Element)
   herunterladen. Sätze, vor denen audilekt gewarnt hat, stehen in einer Liste, jeweils mit einem
   Sprung an ihre Stelle im Video; „Diese Sätze neu erzeugen“ synthetisiert nur sie neu.
-- **Avatar:** Tonspur herunterladen, daraus den Talking Head erzeugen (z. B. in ComfyUI), dann beim
-  Auftrag „Avatar hinzufügen“: Nur der letzte Schritt wird neu berechnet.
+- **Avatar:** Ein Foto (PNG, JPG, WEBP) animiert ComfyUI mit der Tonspur, in einem eigenen Schritt
+  mit Fortschritt je Abschnitt; die Statuszeile zeigt, ob ComfyUI bereit ist. „Avatar hinzufügen“
+  ergänzt einen fertigen Auftrag um ein Foto oder Video: Sprachausgabe und Zuordnung kommen aus dem
+  Cache. Für einen anderswo erzeugten Talking Head lädt „Tonspur“ die Sprachaufnahme herunter.
 - **Schnelle Wiederholungen:** „Neu mit den aktuellen Einstellungen“ rendert einen Auftrag mit den
   Einstellungen im Formular. Sprachausgabe und Zuordnung kommen aus Caches, die alle Aufträge
   teilen; ein korrigierter Foliensatz kostet so nur die geänderten Sätze.
@@ -238,35 +247,115 @@ Alle Optionen sind Umgebungsvariablen (vollständige Liste im Kopf von `digilect
 | `SUBS` | `soft` | `soft` (MP4-Spur), `burn`, `off` |
 | `W` `H` `FPS` | `1920` `1080` `30` | Videoformat |
 | `VENC` | `auto` | `h264_nvenc` wenn vorhanden, sonst `libx264` |
-| `AVATAR` | – | einzublendendes Talking-Head-Video |
+| `AVATAR` | – | Porträtfoto (`.png` `.jpg` `.webp`), das ComfyUI animiert, oder ein Talking-Head-Video |
+| `AVATAR_H` / `AVATAR_POS` | `320` / `br` | Höhe des Avatars in Pixeln / Ecke `tl` `tr` `bl` `br` |
+| `COMFY_URL` / `COMFY_SERVER` | `http://127.0.0.1:8188` / – | ComfyUI / Startbefehl, wenn digilector es starten soll (in `COMFY_SERVER_CWD`) |
+| `AVATAR_WORKFLOW` | `comfyui/avatar_longcat.json` | ComfyUI-Workflow im API-Format für das Foto |
+| `AVATAR_CHUNK` | `120` | längstes Stück Sprache je ComfyUI-Auftrag in Sekunden; ein Stück pro Folie, längere Folien werden in einer Pause geteilt |
+| `COMFY_RELEASE` | `1` | Modelle von ComfyUI danach entladen; `0` lässt sie geladen |
 | `DEBUG` / `STOP_AFTER` | `0` / – | Debug-Bilder / nach `extract`, `map` oder `tts` anhalten |
 
 ## Offline als Prinzip
 
 - digilector verbindet sich nur mit localhost/LAN und bricht sonst ab (`ALLOW_REMOTE=1` übersteuert).
-  Auch audilekt läuft lokal, auf deiner eigenen GPU.
+  Auch audilekt und ComfyUI laufen lokal, auf deiner eigenen GPU.
 - Selbst gestartete Dienste bekommen `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` und
   `VLLM_NO_USAGE_STATS=1`.
 - Antwortet unter der Adresse schon ein Dienst, wird er benutzt und weiterlaufen gelassen.
 - GPU: audilekt lädt Drama 3 mit dem ersten Satz. digilector bittet audilekt, den VRAM freizugeben
-  (`POST /api/backend/stop`), bevor es ein LLM über `LLM_SERVER` startet, und nach der TTS-Phase. So
-  laufen die Phasen nacheinander (`TTS_RELEASE=0` lässt das Modell geladen, bis audilekt es nach
-  Leerlauf selbst entlädt). Ein dauerhaft laufendes LLM (z. B. vLLM) muss Platz für Drama 3 lassen –
-  oder das LLM über `LLM_SERVER` von digilector starten lassen.
+  (`POST /api/backend/stop`), bevor es ein LLM über `LLM_SERVER` startet, nach der TTS-Phase und bevor
+  ComfyUI den Avatar animiert. So laufen die Phasen nacheinander (`TTS_RELEASE=0` lässt das Modell
+  geladen, bis audilekt es nach Leerlauf selbst entlädt – außer es folgt der Avatar). ComfyUI entlädt
+  seine Modelle danach (`COMFY_RELEASE`). Ein dauerhaft laufendes LLM (z. B. vLLM) muss Platz für
+  Drama 3 und das Avatar-Modell lassen – oder das LLM über `LLM_SERVER` von digilector starten lassen.
 - Liegt alles im Cache, wird gar kein Dienst kontaktiert.
 
 ## Avatar (optional)
 
-Talking Head aus `vorlesung_digilector/narration.wav` und einem Porträt lokal erzeugen (zum
-Beispiel in ComfyUI), dann:
+Ein Porträtfoto spricht in einer Ecke des Videos mit. ComfyUI animiert es lokal mit der Tonspur:
 
 ```bash
-AVATAR=avatar.mp4 AVATAR_H=320 AVATAR_POS=br ./digilector.sh vorlesung.pptx
+AVATAR=portrait.png ./digilector.sh vorlesung.pptx                     # .png .jpg .jpeg .webp
+AVATAR=portrait.png AVATAR_H=360 AVATAR_POS=bl FPS=25 ./digilector.sh vorlesung.pptx
 ```
 
-Nur der letzte Schritt wird neu kodiert. Ein kürzerer Avatar-Clip (z. B. nur die Einleitung)
-verschwindet nach seinem Ende. In der [Weboberfläche](#weboberfläche) lädt „Tonspur“ die Tonspur
-herunter, „Avatar hinzufügen“ fügt das Video dem Auftrag hinzu.
+Nach der Sprachausgabe schickt digilector Foto und Tonspur in Stücken an ComfyUI – eines pro Folie,
+Folien über zwei Minuten (`AVATAR_CHUNK`) werden in einer Pause geteilt – und setzt die Clips
+bildgenau zusammen, sodass Lippen und Stimme im ganzen Video synchron bleiben. Jedes Stück landet im
+Cache: Nach einer Änderung werden nur die Stücke der geänderten Folien neu animiert, und andere
+Einstellungen (Stil, Untertitel, Ecke, Größe) brauchen ComfyUI gar nicht. In der
+[Weboberfläche](#weboberfläche) wählst du das Foto neben dem Foliensatz aus oder ergänzt es bei einem
+fertigen Auftrag mit „Avatar hinzufügen“.
+
+**Modell:** Der Workflow `comfyui/avatar_longcat.json` nutzt
+[LongCat-Video-Avatar 1.6](https://huggingface.co/meituan-longcat/LongCat-Video-Avatar-1.6) von Meituan
+(Gewichte unter MIT-Lizenz) über das Node-Paket
+[LongCat Avatar Native](https://github.com/PedroMarinhoDev/ComfyUI-LongCat-Avatar): lippensynchron zur
+vorgegebenen Sprache, beliebig lang (es setzt Abschnitt für Abschnitt fort), das Gesicht bleibt das
+des Fotos. MiniMax H3 wird nicht verwendet: Seine Lizenz schließt die EU, Großbritannien, Südkorea
+und die USA für die Gewichte und deren Ergebnisse aus.
+
+**Einrichten, einmalig:**
+
+1. Das Node-Paket in ComfyUI installieren (vom Autor mit ComfyUI 0.44 getestet): ComfyUI-Manager →
+   „LongCat Avatar Native“, oder `comfy node install longcat-avatar-native`, oder das Repository nach
+   `ComfyUI/custom_nodes` klonen. ComfyUI neu starten.
+2. Die Modelle herunterladen (rund 45 GB). Das Hugging-Face-Repository
+   `PedroMarinhoDev/LongCat-Video-Avatar-1.6-ComfyUI` hat die Ordner von `ComfyUI/models`:
+
+   ```bash
+   cd ~/ComfyUI/models
+   hf download PedroMarinhoDev/LongCat-Video-Avatar-1.6-ComfyUI --local-dir . \
+     diffusion_models/longcat-video-avatar/longcat_video_avatar_1.6_bf16.safetensors \
+     loras/longcat-video-avatar/longcat_video_avatar_1.6_dmd_lora_bf16.safetensors \
+     loras/longcat-video-avatar/longcat_video_avatar_1.6_opsd_lora_bf16.safetensors \
+     audio_encoders/whisper_large_v3_encoder_fp16.safetensors \
+     text_encoders/umt5_xxl_bf16.safetensors vae/wan_2.1_vae.safetensors
+   ```
+
+   Text-Encoder und VAE sind die von Wan 2.1. Heißen deine anders, oder nimmst du ein kleineres,
+   quantisiertes LongCat-Modell aus demselben Ordner (int8 mit 14,9 GiB statt 29,5 GiB, etwa für eine
+   GPU mit 24 GB), dann die Namen in `comfyui/avatar_longcat.json` anpassen.
+3. Einmal in ComfyUI prüfen: `comfyui/avatar_longcat.json` ins ComfyUI-Fenster ziehen, in
+   „digilector image“ ein Foto und in „digilector audio“ eine kurze WAV wählen, ausführen.
+4. ComfyUI muss laufen, während digilector animiert – oder digilector startet es für diesen Schritt
+   und beendet es danach: `COMFY_SERVER` (und `COMFY_SERVER_CWD`) in `digilector.env` setzen, siehe
+   `digilector.env.example`. Der Befehl `digilector` aus `pip install` braucht `AVATAR_WORKFLOW` mit
+   dem Pfad der Workflow-Datei.
+
+**Zeit und GPU:** Der Autor des Node-Pakets hat auf einer RTX 4090 rund 16 s Rechenzeit pro Sekunde
+Video gemessen (768 × 512, int8-Modell) – eine lange Vorlesung dauert Stunden, probiere also zuerst
+einen kurzen Foliensatz. audilekt gibt seinen VRAM frei, bevor ComfyUI anfängt, und ComfyUI entlädt
+seine Modelle danach.
+
+**Tipps:** ein frontales Porträt (Gesicht und Schultern, gleichmäßiges Licht, ruhiger Hintergrund);
+der Workflow schneidet es mittig auf 480 × 832 zu (`width`, `height` im Node „LongCat Avatar Video“).
+LongCat erzeugt 25 Bilder pro Sekunde: Mit `FPS=25` werden sie 1:1 übernommen, bei 30 fps wird jedes
+fünfte Bild doppelt gezeigt. Die Bildrate vor dem ersten Lauf festlegen: Die Stücke enden auf ganzen
+Bildern, eine andere Bildrate ergibt also neue Stücke. Die Modellkarte nennt keine Sprachen; die
+Lippensynchronität deutscher Sprache zuerst an einem kurzen Foliensatz prüfen.
+
+**Eigener Workflow:** Jeder ComfyUI-Workflow, der ein Foto mit Sprache animiert, lässt sich nutzen
+(`AVATAR_WORKFLOW=mein_workflow.json`), zum Beispiel InfiniteTalk oder Wan2.2-S2V aus den Vorlagen
+von ComfyUI:
+
+- mit Workflow → Export (API) speichern;
+- genau ein „Load Image“- und ein „Load Audio“-Node – gibt es mehr, füllt digilector die mit den
+  Titeln „digilector image“ und „digilector audio“;
+- am Ende ein „Save Video“- (oder „Video Combine“-)Node, bei mehreren der mit dem Titel
+  „digilector video“;
+- das Video ist so lang wie der Ton: Ein längeres wird gekürzt, bei einem kürzeren bleibt das letzte
+  Bild stehen und digilector warnt;
+- Modelle, die über lange Clips abdriften, brauchen kürzere Stücke, etwa `AVATAR_CHUNK=60` für
+  InfiniteTalk.
+
+ComfyUI bewahrt die hochgeladenen Dateien in `ComfyUI/input/digilector/` und die Clips in
+`ComfyUI/output/digilector/` auf. digilector hat eigene Kopien im Cache (`vorlesung_digilector/avatar/`),
+beide Ordner lassen sich also jederzeit leeren.
+
+**Ein fertiges Video:** Ein anderswo aus `vorlesung_digilector/narration.wav` erzeugter Talking Head
+geht wie bisher: `AVATAR=avatar.mp4`. Nur der letzte Schritt wird neu kodiert; ein kürzerer Clip
+(z. B. nur die Einleitung) verschwindet nach seinem Ende.
 
 ## Grenzen
 
@@ -274,6 +363,8 @@ herunter, „Avatar hinzufügen“ fügt das Video dem Auftrag hinzu.
 - LibreOffice rendert nah an PowerPoint, aber nicht identisch – Carlito/Caladea retten
   Calibri/Cambria-Layouts, `--pdf` liefert das exakte Aussehen.
 - `TTS_EXPAND` schreibt gängige deutsche Abkürzungen („z. B.“) vor der Synthese aus; mit `0` abschalten.
+- Der Foto-Avatar beginnt jedes Stück wieder beim Foto, beim Folienwechsel kann der Kopf daher leicht
+  springen.
 
 ## Fehlersuche
 
@@ -291,9 +382,16 @@ herunter, „Avatar hinzufügen“ fügt das Video dem Auftrag hinzu.
 | `LibreOffice produced no PDF` | eine andere soffice-Instanz läuft |
 | falsche Markierungen | `mapping.tsv` und Debug-Bilder prüfen, Marker setzen, `LLM_VISION=1` probieren |
 | `digilector: port 8091 on …: Address already in use` | die Weboberfläche läuft schon, oder ein anderes Programm belegt den Port: `WEB_PORT` setzen |
+| `no ComfyUI answers at …` | ComfyUI läuft nicht und `COMFY_SERVER` ist leer: ComfyUI starten oder `COMFY_SERVER` setzen |
+| `ComfyUI refused the workflow …: … does not exist` | das Node-Paket fehlt: „LongCat Avatar Native“ installieren, ComfyUI neu starten |
+| `ComfyUI refused the workflow …: Value not in list …` | eine Modelldatei fehlt in `ComfyUI/models` oder heißt anders, siehe [Avatar](#avatar-optional) |
+| `ComfyUI failed on …: … out of memory` | ein anderer GPU-Dienst belegt den VRAM, z. B. ein dauerhaft laufendes LLM |
+| `… is a workflow in UI format` | in ComfyUI mit Workflow → Export (API) speichern |
+| `WARNING: … avatar piece(s) shorter than the speech` | der Workflow folgt nicht der Länge des Tons (feste Bildanzahl?) |
 
-Server-Logs liegen im Arbeitsordner (`tts_server.log`, `llm_server.log`), das Log von Drama 3 in
-`audilekt/data/backend.log`.
+Server-Logs liegen im Arbeitsordner (`tts_server.log`, `llm_server.log`, `comfy_server.log`), das
+Log von Drama 3 in `audilekt/data/backend.log`. Welches Avatar-Stück welchen Teil der Tonspur abdeckt,
+steht in `avatar.tsv`.
 
 WAVs aus digilector 0.1 (`TTS=fish`) in `<deck>_digilector/tts/` werden nicht mehr genutzt und
 können gelöscht werden.
@@ -301,7 +399,8 @@ können gelöscht werden.
 ## Lizenz
 
 MIT, siehe [LICENSE](LICENSE). Modelle und Werkzeuge, die mit digilector genutzt werden, haben
-eigene Lizenzen (Drama 3: [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE)).
+eigene Lizenzen (Drama 3: [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE);
+LongCat-Video-Avatar: MIT; das Node-Paket LongCat Avatar Native, in ComfyUI installiert: GPL-3.0).
 **Built with Fish Audio.** Bitte lies [Zweck und verantwortungsvolle Nutzung](#zweck-und-verantwortungsvolle-nutzung),
 bevor du eine Stimme klonst oder ein Video weitergibst.
 
@@ -309,6 +408,8 @@ bevor du eine Stimme klonst oder ein Video weitergibst.
 
 [python-pptx](https://github.com/scanny/python-pptx), [LibreOffice](https://www.libreoffice.org),
 [Poppler](https://poppler.freedesktop.org), [FFmpeg](https://ffmpeg.org),
-[audilekt](https://github.com/Dimitri-Ingenieur/audilekt), [SGLang-Omni](https://github.com/sgl-project/sglang-omni)
-und [Fish Audio Drama 3](https://huggingface.co/fishaudio/drama-3). Die Idee eines Cursors, der dem
+[audilekt](https://github.com/Dimitri-Ingenieur/audilekt), [SGLang-Omni](https://github.com/sgl-project/sglang-omni),
+[Fish Audio Drama 3](https://huggingface.co/fishaudio/drama-3), [ComfyUI](https://github.com/comfyanonymous/ComfyUI),
+[LongCat-Video-Avatar](https://github.com/meituan-longcat/LongCat-Video) und
+[LongCat Avatar Native](https://github.com/PedroMarinhoDev/ComfyUI-LongCat-Avatar). Die Idee eines Cursors, der dem
 Vortrag folgt, stammt aus [Paper2Video](https://github.com/showlab/Paper2Video).

@@ -5,14 +5,15 @@
   python3 digilector_web.py      settings from the environment
 
 Standard library only. One job runs at a time (GPU), the others wait. A job runs digilector.py as a
-child process in WEB_DATA/jobs/<id>/ and can run again: with other settings, with a talking-head video
-(avatar) or for the sentences audilekt warned about. The TTS and LLM caches are shared between jobs,
-so a corrected deck only costs the sentences that changed.
+child process in WEB_DATA/jobs/<id>/ and can run again: with other settings, with an avatar (a portrait
+photo that ComfyUI animates, or a ready talking-head video) or for the sentences audilekt warned about.
+The TTS, LLM and avatar caches are shared between jobs, so a corrected deck only costs the sentences
+(and avatar pieces) that changed.
 
 Settings (environment, e.g. in digilector.env; default in brackets):
   WEB_HOST (0.0.0.0)  WEB_PORT (8091)  WEB_TITLE (digilector)  WEB_DATA (data next to this file)
   WEB_KEEP_DAYS (30): delete jobs and cache files after so many days
-  WEB_MAX_UPLOAD_MB (2048): largest file (deck, PDF export, speaker text, avatar video)
+  WEB_MAX_UPLOAD_MB (2048): largest file (deck, PDF export, speaker text, avatar photo or video)
 Everything else (TTS_*, LLM_*, STYLE, ...) is the default of the form and of the jobs, see digilector.py.
 There is no login: run it in a trusted network only.
 """
@@ -71,8 +72,25 @@ DEFAULTS = {'STYLE': 'box', 'MAP': 'auto', 'LLM_VISION': '0', 'SUBS': 'soft', 'S
 NUMBERS = {'PAUSE_START': (0, 5, '0.5'), 'PAUSE_SENT': (0, 5, '0.35'), 'PAUSE_END': (0, 5, '0.8'),
            'AVATAR_H': (100, 2160, '320')}
 SAMPLE = '@sample'                    # voice = the sample in TTS_REF_WAV
+PHOTOS = ('.png', '.jpg', '.jpeg', '.webp')         # animated in ComfyUI, see AVATAR in digilector.py
 KINDS = {'.pptx': 'deck', '.pdf': 'pdf', '.txt': 'notes', '.md': 'notes',
-         '.mp4': 'avatar', '.mov': 'avatar', '.m4v': 'avatar', '.webm': 'avatar', '.mkv': 'avatar'}
+         **dict.fromkeys(('.mp4', '.mov', '.m4v', '.webm', '.mkv', *PHOTOS), 'avatar')}
+
+
+def workflow():
+    """The ComfyUI workflow digilector uses for a photo (AVATAR_WORKFLOW)."""
+    return Path(os.path.expanduser(E('AVATAR_WORKFLOW'))) if E('AVATAR_WORKFLOW') \
+        else HERE / 'comfyui' / 'avatar_longcat.json'
+
+
+def is_photo(name):
+    return Path(name).suffix.lower() in PHOTOS
+
+
+def check_photo(name):
+    """A photo as avatar needs the ComfyUI workflow -> ValueError for the page."""
+    if is_photo(name) and not workflow().is_file():
+        raise ValueError(f'Für ein Foto als Avatar fehlt der ComfyUI-Workflow {workflow()} (AVATAR_WORKFLOW).')
 
 
 def color(v, d='#e53935'):
@@ -147,7 +165,7 @@ class Job:
         self.reset_progress()
 
     def reset_progress(self):
-        self.stage, self.done, self.total, self.detail = 0, 0, 0, ''
+        self.stage, self.stages, self.step, self.done, self.total, self.detail = 0, 6, '', 0, 0, ''
         self.ticks = []                  # (time, done) of the progress lines of the current stage
 
     @property
@@ -212,7 +230,8 @@ class Job:
                                           'summary', 'warnings', 'created', 'finished', 'runs')}
         d.update(title=self.title, files=self.files(), poster=self.status not in ACTIVE and bool(self.poster()))
         if self.status in ('running', 'cancelling'):
-            d.update(stage=self.stage, done=self.done, total=self.total, detail=self.detail, eta=self.eta())
+            d.update(stage=self.stage, stages=self.stages, step=self.step, done=self.done, total=self.total,
+                     detail=self.detail, eta=self.eta())
         if self.status == 'queued':
             d['position'] = sum(1 for j in list(JOBS.values()) if j.status == 'queued' and j.queued_at <= self.queued_at)
         return d
@@ -230,12 +249,16 @@ WAKE = threading.Condition(LOCK)
 STAGED: dict = {}                      # upload id -> {'name', 'kind', 'size', 'time'}
 STOPPING = False
 
-STAGE = re.compile(r'\[digilector\] ([1-6])/6 ')
-COUNT = re.compile(r'\[digilector\] +(LLM|TTS|clips) (\d+)/(\d+)$')
-TODO = re.compile(r'\[digilector\] +(\d+) sentences to synthesize')
+STAGE = re.compile(r'\[digilector\] (\d)/(\d) (.+)$')
+STEPS = {'reading PPTX': 'read', 'rendering + geometry': 'render', 'matching sentences -> elements': 'map',
+         'TTS': 'tts', 'animating the avatar': 'avatar', 'rendering slide clips': 'clips',
+         'assembling video': 'video'}
+COUNT = re.compile(r'\[digilector\] +(LLM|TTS|avatar|clips) (\d+)/(\d+)$')
+TODO = re.compile(r'\[digilector\] +(\d+) (?:sentences to synthesize|avatar pieces to animate)')
 DONE = re.compile(r'\[digilector\] done: .*\(([\d.]+) min, (\d+) slides, (\d+) sentences, (\d+) highlighted\)')
 DETAILS = (('starting LLM server', 'llm_start'), ('LLM server ready', ''),
-           ('starting TTS server', 'tts_start'), ('TTS server ready', ''))
+           ('starting TTS server', 'tts_start'), ('TTS server ready', ''),
+           ('starting COMFY server', 'comfy_start'), ('COMFY server ready', ''))
 
 
 def follow(job, line):
@@ -243,7 +266,7 @@ def follow(job, line):
     m = STAGE.match(line)
     if m:
         job.reset_progress()
-        job.stage = int(m[1])
+        job.stage, job.stages, job.step = int(m[1]), int(m[2]), STEPS.get(m[3].strip(), '')
         return
     m = COUNT.match(line)
     if m:
@@ -312,10 +335,11 @@ def avatar_file(name):
 
 
 def link_caches(work):
-    """WORK/tts and WORK/map_cache point to caches shared by all jobs: their keys contain everything that
-    determines a sentence's audio and a slide's mapping (voice, sampling, text, elements, model)."""
+    """WORK/tts, WORK/map_cache and WORK/avatar point to caches shared by all jobs: their keys contain
+    everything that determines a sentence's audio, a slide's mapping and an avatar piece (voice, sampling,
+    text, elements, model; photo, workflow, speech)."""
     work.mkdir(parents=True, exist_ok=True)
-    for name, shared in (('tts', CACHE / 'tts'), ('map_cache', CACHE / 'map')):
+    for name, shared in (('tts', CACHE / 'tts'), ('map_cache', CACHE / 'map'), ('avatar', CACHE / 'avatar')):
         shared.mkdir(parents=True, exist_ok=True)
         link = work / name
         if not link.exists() and not link.is_symlink():
@@ -470,7 +494,7 @@ def housekeeping():
 
 # ---------------------------------------------------------------- audilekt, LLM, GPU
 
-STATUS = {'tts': {}, 'llm': '', 'gpu': None, 'voices': None}
+STATUS = {'tts': {}, 'llm': '', 'comfy': '', 'gpu': None, 'voices': None}
 
 
 def tts_base():
@@ -542,7 +566,12 @@ def refresh_status():
     except OSError:
         code = 0
     llm = 'up' if code == 200 else 'start' if E('LLM_SERVER') else 'down'
-    STATUS.update(tts=tts, voices=voices, llm=llm, gpu=gpu_info())
+    try:
+        code, _ = http_get(E('COMFY_URL', 'http://127.0.0.1:8188').rstrip('/') + '/system_stats')
+    except OSError:
+        code = 0
+    comfy = 'up' if code == 200 else 'start' if E('COMFY_SERVER') else 'down'
+    STATUS.update(tts=tts, voices=voices, llm=llm, comfy=comfy, gpu=gpu_info())
 
 
 def status_loop():
@@ -633,7 +662,7 @@ class Handler(BaseHTTPRequestHandler):
                     jobs = sorted(JOBS.values(), key=lambda j: j.created, reverse=True)
                     data = [j.public() for j in jobs]
                 return self.send(200, {'jobs': data, 'tts': STATUS['tts'], 'voices': STATUS['voices'],
-                                       'llm': STATUS['llm'], 'gpu': STATUS['gpu']})
+                                       'llm': STATUS['llm'], 'comfy': STATUS['comfy'], 'gpu': STATUS['gpu']})
             if len(parts) == 3 and parts[0] == 'files':
                 job = self.job(parts[1])
                 if job:
@@ -706,7 +735,8 @@ class Handler(BaseHTTPRequestHandler):
         if kind is None or n > MAX_UPLOAD_MB * 1048576:
             self.close_connection = True        # the body is not read
             if kind is None:
-                return self.problem(415, f'{name}: Erwartet werden .pptx, dazu optional .pdf, .txt und ein Video.')
+                return self.problem(415, f'{name}: Erwartet werden .pptx, dazu optional .pdf, .txt und als '
+                                         'Avatar ein Foto oder Video.')
             return self.problem(413, f'{name} ist größer als {MAX_UPLOAD_MB:g} MB.')
         uid = secrets.token_hex(12)
         part = UPLOADS / f'{uid}.part'
@@ -726,9 +756,11 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return self.problem(400, f'Der Upload von {name} ist unvollständig.')
         with open(part, 'rb') as f:
-            head = f.read(5)
+            head = f.read(12)
+        photo = head.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff')) or (head[:4], head[8:]) == (b'RIFF', b'WEBP')
         bad = {'deck': not zipfile.is_zipfile(part) and 'keine PowerPoint-Datei (.pptx)',
-               'pdf': head != b'%PDF-' and 'kein PDF'}.get(kind)
+               'pdf': not head.startswith(b'%PDF-') and 'kein PDF',
+               'avatar': is_photo(name) and not photo and 'kein Bild (PNG, JPG oder WEBP)'}.get(kind)
         if bad or n == 0:
             part.unlink(missing_ok=True)
             return self.problem(415, f'{name} ist {bad or "leer"}.')
@@ -771,6 +803,8 @@ class Handler(BaseHTTPRequestHandler):
         for kind in ('deck', 'pdf', 'notes', 'avatar'):
             if files.get(kind) and (STAGED.get(files[kind]) or {}).get('kind') != kind:
                 raise ValueError('Eine hochgeladene Datei fehlt, bitte noch einmal wählen.')
+        if files.get('avatar'):
+            check_photo(STAGED[files['avatar']]['name'])     # before the job folder is made
         now = time.time()
         job = Job(id=f'{int(now * 1000):x}-{secrets.token_hex(3)}', created=now, params=params)
         job.dir.mkdir(parents=True)
@@ -798,7 +832,9 @@ class Handler(BaseHTTPRequestHandler):
             if 'avatar' in body:
                 uid = body['avatar']
                 if uid and (STAGED.get(uid) or {}).get('kind') != 'avatar':
-                    raise ValueError('Das Avatar-Video fehlt, bitte noch einmal wählen.')
+                    raise ValueError('Der Avatar fehlt, bitte noch einmal wählen.')
+                if uid:
+                    check_photo(STAGED[uid]['name'])
                 dest = job.dir / avatar_file(STAGED[uid]['name']) if uid else None
                 for old in job.dir.glob('avatar.*'):
                     if old != dest:

@@ -1,0 +1,94 @@
+{
+  "1": {
+    "class_type": "LongCatAvatarModelLoader",
+    "inputs": {
+      "unet_name": "longcat-video-avatar/longcat_video_avatar_1.6_bf16.safetensors"
+    },
+    "_meta": {"title": "Load LongCat Avatar Model"}
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "umt5_xxl_bf16.safetensors",
+      "type": "wan"
+    },
+    "_meta": {"title": "Load CLIP"}
+  },
+  "3": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "A person gives a lecture and speaks calmly and clearly to the camera, with natural lip movements, slight head movements, occasional blinking and a friendly expression. Static camera, the background stays still.",
+      "clip": ["2", 0]
+    },
+    "_meta": {"title": "Prompt"}
+  },
+  "4": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "wan_2.1_vae.safetensors"
+    },
+    "_meta": {"title": "Load VAE"}
+  },
+  "5": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "portrait.png"
+    },
+    "_meta": {"title": "digilector image"}
+  },
+  "6": {
+    "class_type": "LoadAudio",
+    "inputs": {
+      "audio": "speech.wav"
+    },
+    "_meta": {"title": "digilector audio"}
+  },
+  "7": {
+    "class_type": "AudioEncoderLoader",
+    "inputs": {
+      "audio_encoder_name": "whisper_large_v3_encoder_fp16.safetensors"
+    },
+    "_meta": {"title": "Load Audio Encoder"}
+  },
+  "8": {
+    "class_type": "LongCatAvatarAudioEncode",
+    "inputs": {
+      "audio_encoder": ["7", 0],
+      "audio": ["6", 0]
+    },
+    "_meta": {"title": "LongCat Avatar Audio Encode"}
+  },
+  "9": {
+    "class_type": "LongCatAvatarVideo",
+    "inputs": {
+      "model": ["1", 0],
+      "positive": ["3", 0],
+      "vae": ["4", 0],
+      "audio_features": ["8", 0],
+      "audio": ["6", 0],
+      "start_image": ["5", 0],
+      "dmd_lora": "longcat-video-avatar/longcat_video_avatar_1.6_dmd_lora_bf16.safetensors",
+      "opsd_lora": "longcat-video-avatar/longcat_video_avatar_1.6_opsd_lora_bf16.safetensors",
+      "seed": 42,
+      "width": 480,
+      "height": 832,
+      "max_segments": 0,
+      "sampler_name": "euler",
+      "mix_steps": 4,
+      "mix_alpha": 1.0,
+      "ref_img_index": 10,
+      "encoder": "auto"
+    },
+    "_meta": {"title": "LongCat Avatar Video (distilled, 8 steps)"}
+  },
+  "10": {
+    "class_type": "SaveVideo",
+    "inputs": {
+      "video": ["9", 0],
+      "filename_prefix": "digilector/avatar",
+      "format": "auto",
+      "codec": "auto"
+    },
+    "_meta": {"title": "digilector video"}
+  }
+}

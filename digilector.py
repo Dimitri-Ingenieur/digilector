@@ -3,7 +3,8 @@
 
 Turns a PowerPoint deck plus speaker notes into a narrated lecture video: every slide is
 shown while its notes are spoken (Drama 3 via audilekt, or any other TTS), and the element that
-is currently being talked about is highlighted (box, spotlight or laser dot). Runs fully local.
+is currently being talked about is highlighted (box, spotlight or laser dot). Optionally a portrait
+photo talks along in a corner (animated in ComfyUI). Runs fully local.
 
   digilector deck.pptx [-o deck.mp4] [--pdf export.pdf] [--notes notes.txt]
   ./digilector.sh --web    the same in the browser (digilector_web.py): upload, settings, download
@@ -20,12 +21,12 @@ Markers inside the speaker text (apply from that sentence until the next marker)
 
 Local only: connects to localhost/LAN only (aborts otherwise, ALLOW_REMOTE=1 overrides).
 digilector can start services itself and stop them afterwards (frees the VRAM):
-  TTS_SERVER / LLM_SERVER           start command (run via bash, offline variables set)
-  TTS_SERVER_CWD / LLM_SERVER_CWD   working directory     *_SERVER_KEEP=1  keep running
-  SERVER_TIMEOUT (900 s)            logs: WORK/tts_server.log, WORK/llm_server.log
+  TTS_SERVER / LLM_SERVER / COMFY_SERVER   start command (run via bash, offline variables set)
+  TTS_SERVER_CWD / LLM_SERVER_CWD / COMFY_SERVER_CWD   working directory   *_SERVER_KEEP=1  keep running
+  SERVER_TIMEOUT (900 s)   logs: WORK/tts_server.log, WORK/llm_server.log, WORK/comfy_server.log
   If a service already answers at the URL, it is used and left alone (TTS: GET /health -> 200).
-  audilekt is asked to unload its model (POST /api/backend/stop) before digilector starts an LLM
-  and after the TTS stage (TTS_RELEASE).
+  audilekt is asked to unload its model (POST /api/backend/stop) before digilector starts an LLM,
+  before ComfyUI animates the avatar and after the TTS stage (TTS_RELEASE).
 
 Environment variables (default in brackets):
   WORK (<out>_digilector)  W (1920) H (1080) FPS (30) JOBS (4) BG (0xFFFFFF)
@@ -47,22 +48,29 @@ Environment variables (default in brackets):
   PAUSE_START (0.5) PAUSE_SENT (0.35) PAUSE_END (0.8) EMPTY_DUR (3.0)
   VENC (auto): auto | h264_nvenc | libx264   CQ (23)  CRF (20)
   SUBS (soft): soft | burn | off   SUB_LANG (ger)   LOUDNORM (1)
-  AVATAR: talking-head video (made from WORK/narration.wav)  AVATAR_H (320)  AVATAR_POS (br)
+  AVATAR: portrait photo (.png .jpg .jpeg .webp) that ComfyUI animates with the narration, or a
+    ready talking-head video (made from WORK/narration.wav)   AVATAR_H (320)  AVATAR_POS (br)
+    COMFY_URL (http://127.0.0.1:8188)  AVATAR_WORKFLOW (comfyui/avatar_longcat.json, API format)
+    AVATAR_CHUNK (120): longest piece of speech per ComfyUI job in seconds, one piece per slide,
+      longer slides are cut in a pause   COMFY_RELEASE (1): unload ComfyUI's models afterwards
   AI_LABEL: visible note in the video, e.g. "AI-generated voice"  AI_LABEL_SIZE (22)
     AI_LABEL_POS (bl, tl with SUBS=burn): tl | tr | bl | br
-  AI_META (AI-generated narration and highlighting (digilector)): MP4 comment tag
+  AI_META (AI-generated narration and highlighting (digilector), with a photo avatar: narration,
+    avatar and highlighting): MP4 comment tag
   DEBUG (0)  STOP_AFTER: extract | map | tts
 """
 import argparse
 import base64
 import hashlib
 import http.client
+import io
 import ipaddress
 import json
 import math
 import mimetypes
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -72,12 +80,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 import wave
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 
 def E(k, d=''):
@@ -100,7 +109,7 @@ def die(msg):
     sys.exit(f'[digilector] ERROR: {msg}')
 
 
-def progress(total, label):
+def progress(total, label, every=10):
     """Counter for parallel work: call it after each finished item, logs every 10th and the last."""
     lock, done = threading.Lock(), [0]
 
@@ -108,7 +117,7 @@ def progress(total, label):
         with lock:
             done[0] += 1
             n = done[0]
-        if n % 10 == 0 or n == total:
+        if n % every == 0 or n == total:
             log(f'   {label} {n}/{total}')
     return tick
 
@@ -760,6 +769,7 @@ def lex_map(els, sents):
 SAMPLING = (('temperature', 'TTS_TEMP', float), ('top_p', 'TTS_TOP_P', float), ('top_k', 'TTS_TOP_K', int),
             ('max_new_tokens', 'TTS_MAX_TOKENS', int))
 _SPEECH = None
+RELEASED = False                     # audilekt confirmed the release after the last sentence of this run
 
 
 def tts_url():
@@ -874,8 +884,10 @@ def check_voice():
             f"{', '.join(map(str, voices)) or 'none'} (a voice is name.wav + name.txt in audilekt/voices/)")
 
 
-def tts_release(before_llm=False):
-    """Ask audilekt to unload its model and free the VRAM (POST /api/backend/stop), best effort."""
+def tts_release(before=''):
+    """Ask audilekt to unload its model and free the VRAM (POST /api/backend/stop), best effort.
+    before: what needs the VRAM next, for the warning if audilekt is busy."""
+    global RELEASED
     if not local_ok(tts_url(), 'TTS', fatal=False):
         return
     try:
@@ -889,6 +901,7 @@ def tts_release(before_llm=False):
     except ValueError:
         r = None
     r = r if isinstance(r, dict) else {}
+    RELEASED = code == 200
     if code == 200 and r.get('stopped'):
         free = r.get('free_gib')
         log('   TTS model unloaded' + (f', {free} GiB VRAM free' if free is not None else ''))
@@ -896,7 +909,7 @@ def tts_release(before_llm=False):
         log('   audilekt uses a TTS backend it did not start (extern), its VRAM stays in use')
     elif code == 409:
         log(f"   WARNING: audilekt is busy ({r.get('busy', '?')} running), the TTS model stays loaded"
-            + (' - starting the LLM may fail for lack of VRAM' if before_llm else ''))
+            + (f' - {before} may not find enough VRAM' if before else ''))
     elif code == 403:
         log('   audilekt refused to free the VRAM (HTTP 403): set TTS_API_KEY to its api_token')
     elif code not in (200, 404):
@@ -959,6 +972,7 @@ def tts_one(text, out):
 
 def synth_all(texts, work):
     """Synthesize every distinct sentence once (cached in WORK/tts) -> {text: WAV}."""
+    global RELEASED
     d = work / 'tts'
     d.mkdir(exist_ok=True)
     mode = E('TTS', 'speech')
@@ -979,6 +993,7 @@ def synth_all(texts, work):
             redo += 1
     if not todo:
         return paths
+    RELEASED = False
     log(f'   {len(todo)} sentences to synthesize ({len(paths) - len(todo)} cached'
         + (f', {redo} again because of a TTS warning' if redo else '') + ')')
     tick = progress(len(todo), 'TTS')
@@ -1045,6 +1060,17 @@ def silence(sec):
     return b'\x00\x00' * int(round(sec * SR))
 
 
+def wav_bytes(data):
+    """PCM (SR, mono, 16 bit) -> a WAV file in memory."""
+    b = io.BytesIO()
+    with wave.open(b, 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(data)
+    return b.getvalue()
+
+
 # ---------------------------------------------------------------- Video
 
 def pick_venc():
@@ -1056,11 +1082,11 @@ def pick_venc():
     return 'h264_nvenc' if p.returncode == 0 else 'libx264'
 
 
-def venc_args(v):
+def venc_args(v, still=True):
     if v == 'h264_nvenc':
         a = ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', E('CQ', '23'), '-b:v', '0']
     else:
-        a = ['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'stillimage', '-crf', E('CRF', '20')]
+        a = ['-c:v', 'libx264', '-preset', 'veryfast', *(['-tune', 'stillimage'] * still), '-crf', E('CRF', '20')]
     return a + ['-pix_fmt', 'yuv420p', '-r', str(FPS), '-g', str(FPS * 2)]
 
 
@@ -1179,6 +1205,377 @@ def write_srt(cues, path):
     path.write_text('\n'.join(out), encoding='utf-8')
 
 
+# ---------------------------------------------------------------- avatar: a photo animated in ComfyUI
+
+PHOTO_EXT = ('.png', '.jpg', '.jpeg', '.webp')
+VIDEO_EXT = ('.mp4', '.mov', '.m4v', '.webm', '.mkv')
+
+
+def avatar_kind():
+    """'photo', 'video' or '' without AVATAR; aborts if the file is missing or of another type."""
+    a = E('AVATAR')
+    if not a:
+        return ''
+    if not Path(a).expanduser().is_file():
+        die(f'avatar not found: {a} (AVATAR)')
+    suf = Path(a).suffix.lower()
+    if suf not in PHOTO_EXT + VIDEO_EXT:
+        die(f'AVATAR must be a photo ({" ".join(PHOTO_EXT)}) or a video ({" ".join(VIDEO_EXT)}): {a}')
+    return 'photo' if suf in PHOTO_EXT else 'video'
+
+
+def workflow_path():
+    return Path(E('AVATAR_WORKFLOW') or Path(__file__).resolve().parent / 'comfyui' / 'avatar_longcat.json')
+
+
+def load_workflow():
+    """AVATAR_WORKFLOW, a ComfyUI workflow in API format -> (workflow, photo node, speech node, cache key).
+    The photo goes into the node titled "digilector image", else into the only LoadImage node, the speech
+    into the node titled "digilector audio", else into the only LoadAudio node."""
+    p = workflow_path().expanduser()
+    if not p.is_file():
+        die(f'ComfyUI workflow not found: {p} (AVATAR_WORKFLOW)')
+    try:
+        wf = json.loads(p.read_text(encoding='utf-8'))
+    except (ValueError, UnicodeDecodeError) as ex:
+        die(f'{p} is not JSON: {ex}')
+    if isinstance(wf, dict) and 'nodes' in wf and 'links' in wf:
+        die(f'{p} is a workflow in UI format: save it in ComfyUI with Workflow > Export (API)')
+    if not (isinstance(wf, dict) and wf and all(isinstance(n, dict) and isinstance(n.get('class_type'), str)
+                                                and isinstance(n.get('inputs'), dict) for n in wf.values())):
+        die(f'{p} is not a ComfyUI workflow in API format (Workflow > Export (API))')
+
+    def node(what, cls, key):
+        titled = [k for k, n in wf.items() if title(n) == f'digilector {what}']
+        found = titled or [k for k, n in wf.items() if n['class_type'] == cls]
+        if len(found) != 1:
+            die(f'{p}: {"no" if not found else "more than one"} {cls} node - give the one for the '
+                f'{"photo" if what == "image" else "speech"} the title "digilector {what}"')
+        if not isinstance(wf[found[0]]['inputs'].get(key), str):
+            die(f'{p}: node {found[0]} ({wf[found[0]]["class_type"]}) has no input "{key}" for a file name')
+        return found[0]
+    img, aud = node('image', 'LoadImage', 'image'), node('audio', 'LoadAudio', 'audio')
+    # cache key: what changes the video - not the titles, not the example files the workflow was saved with
+    plain = json.loads(json.dumps({k: {'class_type': n['class_type'], 'inputs': n['inputs']} for k, n in wf.items()}))
+    plain[img]['inputs']['image'] = plain[aud]['inputs']['audio'] = ''
+    return wf, img, aud, hsh(json.dumps(plain, sort_keys=True))
+
+
+def title(n):
+    return str(((n or {}).get('_meta') or {}).get('title', '')).strip().lower()
+
+
+def comfy_url():
+    return E('COMFY_URL', 'http://127.0.0.1:8188').rstrip('/')
+
+
+def comfy_http(path, body=None, timeout=30, data=None, ctype='application/json'):
+    """Request to ComfyUI -> (status, data). HTTP errors are returned, no connection raises OSError."""
+    if body is not None:
+        data = json.dumps(body).encode()
+    req = urllib.request.Request(comfy_url() + path, data=data)
+    if data is not None:
+        req.add_header('content-type', ctype)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as ex:
+        return ex.code, ex.read()
+    except http.client.HTTPException as ex:
+        raise OSError(f'{type(ex).__name__}: {ex}') from ex
+
+
+def comfy_up():
+    try:
+        return comfy_http('/system_stats', timeout=3)[0] == 200
+    except OSError:
+        return False
+
+
+def comfy_upload(name, data):
+    """A file into ComfyUI's input/digilector/ (POST /upload/image takes any file) -> the name a LoadImage
+    or LoadAudio node takes."""
+    b = secrets.token_hex(16)
+    body = b''.join(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+                    for k, v in (('type', 'input'), ('subfolder', 'digilector'), ('overwrite', 'true')))
+    body += (f'--{b}\r\nContent-Disposition: form-data; name="image"; filename="{name}"\r\n'
+             'Content-Type: application/octet-stream\r\n\r\n').encode() + data + f'\r\n--{b}--\r\n'.encode()
+    try:
+        code, resp = comfy_http('/upload/image', data=body, ctype=f'multipart/form-data; boundary={b}', timeout=300)
+    except OSError as ex:
+        die(f'ComfyUI not reachable ({comfy_url()}): {ex}')
+    try:
+        r = json.loads(resp)
+        return f"{r['subfolder']}/{r['name']}" if r.get('subfolder') else r['name']
+    except (ValueError, KeyError, TypeError, AttributeError):
+        die(f'ComfyUI refused the upload of {name}: HTTP {code}: {resp[:300]!r}')
+
+
+def comfy_problem(data):
+    """Answer of a refused POST /prompt ({"error": ..., "node_errors": ...}) -> readable text with a hint."""
+    try:
+        r = json.loads(data)
+    except ValueError:
+        r = None
+    if not isinstance(r, dict):
+        return data[:300].decode('utf-8', 'replace').strip() or '(empty answer)'
+    def text(e):
+        return f"{e.get('message') or ''} ({e['details']})".strip() if e.get('details') else str(e.get('message') or '')
+    err, lines, types = r.get('error'), [], set()
+    if isinstance(err, dict):
+        lines.append(text(err))
+        types.add(err.get('type'))
+    elif err:
+        lines.append(str(err))
+    for nid, ne in (r.get('node_errors') or {}).items():
+        if not isinstance(ne, dict):
+            continue
+        for e in ne.get('errors') or []:
+            if isinstance(e, dict):
+                lines.append(f"node {nid} ({ne.get('class_type', '?')}): {text(e)[:400]}")
+                types.add(e.get('type'))
+    msg = '\n'.join(x for x in lines if x) or '(no details)'
+    # older ComfyUI: "node X does not exist", newer: type missing_node_type, "... may not be installed"
+    if 'missing_node_type' in types or 'does not exist' in msg or 'not be installed' in msg:
+        msg += ('\n-> a node pack is missing in ComfyUI (comfyui/avatar_longcat.json needs "LongCat Avatar Native" '
+                'from the ComfyUI-Manager), restart ComfyUI after installing it')
+    elif 'value_not_in_list' in types or 'not in' in msg:
+        msg += '\n-> a model file is missing in ComfyUI/models or has another name, see README (Avatar)'
+    return msg
+
+
+def comfy_failure(st, what):
+    """Status of a failed prompt -> message."""
+    for m in st.get('messages') or []:
+        if not (isinstance(m, list) and len(m) == 2 and isinstance(m[1], dict)):
+            continue
+        ev, d = m
+        if ev == 'execution_error':
+            msg = ': '.join(str(x) for x in (d.get('exception_type'), d.get('exception_message')) if x).strip()
+            hint = ('\n-> VRAM in use? Is another GPU service still running (e.g. an LLM)?'
+                    if 'out of memory' in msg.lower() else '')
+            return f"ComfyUI failed on {what}: node {d.get('node_id')} ({d.get('node_type')}): {msg[:1500]}{hint}"
+        if ev == 'execution_interrupted':
+            return f'ComfyUI interrupted the job for {what} (cancelled in ComfyUI?)'
+    return f"ComfyUI failed on {what} ({st.get('status_str')})"
+
+
+def comfy_wait(pid, what):
+    """Until ComfyUI has run the prompt -> its history entry. Aborts if it failed or ComfyUI lost it."""
+    pause, lost, down = 0.25, 0, None
+    while True:
+        try:
+            code, data = comfy_http(f'/history/{pid}')
+            entry = json.loads(data).get(pid) if code == 200 else None
+            if not entry:            # queued or running - or gone (ComfyUI restarted, queue cleared)
+                code, data = comfy_http('/queue')
+                q = json.loads(data) if code == 200 else {}
+                ids = [x[1] for k in ('queue_running', 'queue_pending') for x in q.get(k) or [] if len(x) > 1]
+                lost = 0 if pid in ids else lost + 1
+            down = None
+        except (OSError, ValueError, AttributeError, TypeError) as ex:
+            down = down or time.time()
+            if time.time() - down > 120:
+                die(f'ComfyUI stopped answering ({comfy_url()}) while it animated {what}: {ex}')
+            entry = None
+        if entry:
+            break
+        if lost >= 3:
+            die(f'ComfyUI lost the job for {what} (restarted?)')
+        time.sleep(pause)
+        pause = min(2.0, pause * 1.5)
+    st = entry.get('status') or {}
+    if st.get('status_str', 'success') != 'success':
+        die(comfy_failure(st, what))
+    return entry
+
+
+def comfy_cancel(pid):
+    """Take the prompt out of ComfyUI's queue, interrupt it if it runs (only this one), best effort."""
+    try:
+        comfy_http('/queue', {'delete': [pid]}, timeout=5)
+        code, data = comfy_http('/queue', timeout=5)
+        if code == 200 and pid in [x[1] for x in json.loads(data).get('queue_running') or [] if len(x) > 1]:
+            comfy_http('/interrupt', {'prompt_id': pid}, timeout=5)
+            log('   ComfyUI job interrupted')
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+
+
+def comfy_run(job, what):
+    """Queue a workflow and wait until ComfyUI has run it -> its history entry. Ctrl+C or a cancel in the
+    web UI takes it out of ComfyUI's queue again."""
+    pid = str(uuid.uuid4())           # known before ComfyUI answers: a cancel can always reach it
+    try:
+        try:
+            code, data = comfy_http('/prompt', {'prompt': job, 'client_id': 'digilector', 'prompt_id': pid})
+        except OSError as ex:
+            die(f'ComfyUI not reachable ({comfy_url()}): {ex}')
+        if code != 200:
+            die(f'ComfyUI refused the workflow {workflow_path().name} (HTTP {code}): {comfy_problem(data)}')
+        try:
+            pid = str(json.loads(data).get('prompt_id') or pid)
+        except (ValueError, AttributeError):
+            pass
+        return comfy_wait(pid, what)
+    except KeyboardInterrupt:
+        comfy_cancel(pid)
+        raise
+
+
+def comfy_output(entry, wf):
+    """The video in a history entry: saved by the node titled "digilector video", else the first video
+    saved to ComfyUI's output folder (Save Video, Video Combine), else a preview."""
+    found = []
+    for nid, out in (entry.get('outputs') or {}).items():
+        mine = title(wf.get(nid)) == 'digilector video'
+        for v in out.values() if isinstance(out, dict) else []:
+            for f in v if isinstance(v, list) else []:
+                if isinstance(f, dict) and str(f.get('filename', '')).lower().endswith(VIDEO_EXT):
+                    found.append(((not mine, f.get('type') != 'output', len(found)), f))
+    if not found:
+        die(f'the ComfyUI workflow {workflow_path().name} saved no video: it needs a Save Video (or Video '
+            'Combine) node at the end')
+    return min(found, key=lambda x: x[0])[1]
+
+
+def comfy_download(f, dest):
+    q = urlencode({'filename': f['filename'], 'subfolder': f.get('subfolder', ''), 'type': f.get('type', 'output')})
+    tmp = dest.with_name(f'{dest.name}.{os.getpid()}.tmp')
+    try:
+        with urllib.request.urlopen(f'{comfy_url()}/view?{q}', timeout=300) as r, open(tmp, 'wb') as fh:
+            shutil.copyfileobj(r, fh, 1 << 20)
+        tmp.replace(dest)            # only complete videos in the cache
+    except OSError as ex:
+        die(f"could not fetch {f['filename']} from ComfyUI: {ex}")
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def comfy_free():
+    """Ask ComfyUI to unload its models (POST /free): audilekt needs nearly all of the VRAM."""
+    try:
+        if comfy_http('/free', {'unload_models': True, 'free_memory': True})[0] == 200:
+            log('   ComfyUI models unloaded')
+    except OSError:
+        pass
+
+
+def cut_frames(times, nframes, limit):
+    """Where the speech of a slide longer than `limit` frames is cut for the avatar: in the middle of
+    pauses between sentences, into pieces of about equal length -> frame numbers within the slide."""
+    if limit <= 0 or nframes <= limit or len(times) < 2:
+        return []
+    pauses = [round((a[1] + b[0]) / 2 * FPS) for a, b in zip(times, times[1:])]
+    k, cuts = -(-nframes // limit), []
+    for j in range(1, k):
+        left = [c for c in pauses if c > (cuts[-1] if cuts else 0)]
+        if not left:
+            break
+        cuts.append(min(left, key=lambda c: abs(c - j * nframes / k)))
+    return cuts
+
+
+def avatar_pieces(items, narration):
+    """The narration in pieces for ComfyUI: one per slide, slides longer than AVATAR_CHUNK seconds cut in
+    pauses -> [{slide, frame (first frame in the video), n (frames), pcm}]."""
+    try:
+        limit = round(float(E('AVATAR_CHUNK', '120')) * FPS)
+    except ValueError:
+        die(f"AVATAR_CHUNK must be a number of seconds, not {E('AVATAR_CHUNK')!r}")
+    out, f0 = [], 0
+    for it, audio in zip(items, narration):
+        cuts = [0, *cut_frames(it['times'], it['nframes'], limit), it['nframes']]
+        for a, b in zip(cuts, cuts[1:]):
+            out.append({'slide': it['idx'], 'frame': f0 + a, 'n': b - a, 'pcm': audio[a * SPF * 2:b * SPF * 2]})
+        f0 += it['nframes']
+    return out
+
+
+def make_avatar(photo, items, narration, work, wfl):
+    """ComfyUI animates the photo with every piece of the narration; cached in WORK/avatar by workflow,
+    photo and speech, so a changed slide only costs its own pieces -> the pieces with their video."""
+    wf, img, aud, wkey = wfl
+    pieces = avatar_pieces(items, narration)
+    d = work / 'avatar'
+    d.mkdir(exist_ok=True)
+    pkey = fhash(photo)
+    for p in pieces:
+        p['key'] = hsh(wkey, pkey, hashlib.sha1(p['pcm']).hexdigest())
+        p['file'] = next((f for f in (d / (p['key'] + x) for x in VIDEO_EXT) if f.is_file()), None)
+        if p['file']:
+            os.utime(p['file'])      # in use: the housekeeping of the web UI keeps it
+    (work / 'avatar.tsv').write_text('piece\tslide\tt_start\tt_end\tkey\n' + ''.join(
+        f"{i}\t{p['slide']}\t{p['frame'] / FPS:.2f}\t{(p['frame'] + p['n']) / FPS:.2f}\t{p['key']}\n"
+        for i, p in enumerate(pieces, 1)), encoding='utf-8')
+    todo = [p for p in pieces if p['file'] is None]
+    if not todo:
+        return pieces
+    log(f'   {len(todo)} avatar pieces to animate ({len(pieces) - len(todo)} cached), '
+        f"{sum(p['n'] for p in todo) / FPS / 60:.1f} min of speech")
+    if E('TTS', 'speech') == 'speech' and not RELEASED:     # e.g. all sentences cached, or TTS_RELEASE=0
+        tts_release(before='ComfyUI')
+    srv = E('COMFY_SERVER')
+    if not srv and not comfy_up():
+        die(f'no ComfyUI answers at {comfy_url()}: start ComfyUI or set COMFY_SERVER to its start command')
+    with managed('COMFY', srv, E('COMFY_SERVER_CWD'), comfy_up, work):
+        try:
+            photo_name = comfy_upload(pkey + photo.suffix.lower(), photo.read_bytes())
+            tick = progress(len(todo), 'avatar', every=1)
+            for p in todo:
+                job = json.loads(json.dumps(wf))
+                job[img]['inputs']['image'] = photo_name
+                job[aud]['inputs']['audio'] = comfy_upload(p['key'] + '.wav', wav_bytes(p['pcm']))
+                f = comfy_output(comfy_run(job, f"slide {p['slide']} at {clock(p['frame'] / FPS)}"), wf)
+                p['file'] = d / (p['key'] + Path(f['filename']).suffix.lower())
+                comfy_download(f, p['file'])
+                tick()
+        finally:                     # after a failure as well: the next run needs the VRAM for audilekt
+            if E('COMFY_RELEASE', '1') == '1':
+                comfy_free()
+    return pieces
+
+
+def avatar_track(pieces, work, venc):
+    """Every piece at the frame rate of the video and exactly as long as its speech (a clip that is too
+    short holds its last frame) -> list for ffmpeg's concat demuxer."""
+    d = work / 'avatar_clips'
+    d.mkdir(exist_ok=True)
+    wh = run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
+              '-of', 'csv=p=0', pieces[0]['file']]).strip().split('\n')[0].split(',')
+    try:
+        w, h = (int(v) // 2 * 2 for v in wh[:2])
+    except ValueError:
+        die(f"no video in {pieces[0]['file']}")
+    short = []
+
+    def clip(p):
+        out = d / f"{hsh(p['file'].name, p['n'], FPS, w, h, venc)}.mp4"
+        if not out.exists():
+            dur = run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', p['file']])
+            if re.fullmatch(r'[\d.]+', dur.strip()) and float(dur) < p['n'] / FPS - 0.5:
+                short.append(p)
+            tmp = out.with_name(out.stem + '.tmp.mp4')
+            run(['ffmpeg', '-y', '-v', 'error', '-i', p['file'], '-vf',
+                 f'fps={FPS},scale={w}:{h},setsar=1,tpad=stop_mode=clone:stop=-1', '-frames:v', p['n'],
+                 *venc_args(venc, still=False), '-an', tmp])
+            tmp.rename(out)
+        return out
+    with ThreadPoolExecutor(int(E('JOBS', '4'))) as ex:
+        clips = list(ex.map(clip, pieces))
+    keep = {c.name for c in clips}
+    for f in d.iterdir():
+        if f.name not in keep:
+            f.unlink()
+    if short:                        # the clips are made in parallel: the first one in the video
+        log(f'   WARNING: {len(short)} avatar piece{"s" * (len(short) != 1)} shorter than the speech, the last frame '
+            f'is held (first: slide {min(short, key=lambda p: p["frame"])["slide"]}) - does the workflow follow the '
+            'length of the audio?')
+    lst = work / 'avatar.txt'
+    lst.write_text(''.join(f"file '{c}'\n" for c in clips))
+    return lst
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -1205,8 +1602,14 @@ def run_deck():
     work = Path(E('WORK', str(out.parent / (out.stem + '_digilector')))).resolve()
     work.mkdir(parents=True, exist_ok=True)
     stop = E('STOP_AFTER')
+    avatar = avatar_kind()
+    wfl = None
+    if avatar == 'photo':            # check the workflow now, not after the TTS stage
+        wfl = load_workflow()
+        local_ok(comfy_url(), 'ComfyUI')
+    ns = 7 if avatar == 'photo' else 6
 
-    log('1/6 reading PPTX')
+    log(f'1/{ns} reading PPTX')
     deck = extract_pptx(pptx)
     if a.notes:
         nf = read_notes_file(a.notes)
@@ -1216,7 +1619,7 @@ def run_deck():
     if stop == 'extract':
         return
 
-    log('2/6 rendering + geometry')
+    log(f'2/{ns} rendering + geometry')
     pdf = Path(a.pdf).resolve() if a.pdf else pptx_to_pdf(pptx, work)
     pages = pdf_pages(pdf, work)
     slides = deck['slides']
@@ -1256,7 +1659,7 @@ def run_deck():
         [{'slide': it['idx'], 'elements': it['els'], 'sentences': it['sents']} for it in items],
         ensure_ascii=False, indent=1, default=str))
 
-    log('3/6 matching sentences -> elements')
+    log(f'3/{ns} matching sentences -> elements')
     mode = E('MAP', 'auto')
     mcache = work / 'map_cache'
     mcache.mkdir(exist_ok=True)
@@ -1285,7 +1688,7 @@ def run_deck():
         miss = [it for it in todo if it['idx'] not in llm_res]
         if miss:
             # audilekt still holds the VRAM from an earlier run: free it before the LLM starts
-            free = (lambda: tts_release(before_llm=True)) if E('TTS', 'speech') == 'speech' else None
+            free = (lambda: tts_release(before='the LLM')) if E('TTS', 'speech') == 'speech' else None
             with managed('LLM', srv, E('LLM_SERVER_CWD'), llm_up, work, before_start=free):
                 if LLM_MODEL or llm_ready():
                     tick = progress(len(miss), 'LLM')
@@ -1327,7 +1730,7 @@ def run_deck():
         log(f"   mapping: {work / 'mapping.tsv'}")
         return
 
-    log('4/6 TTS')
+    log(f'4/{ns} TTS')
     if E('TTS', 'speech') == 'speech':
         local_ok(tts_url(), 'TTS')
     paths = synth_all([t for it in items for t, _ in it['sents']], work)
@@ -1390,8 +1793,14 @@ def run_deck():
             log(warned)
         return
 
-    log('5/6 rendering slide clips')
     venc = pick_venc()
+    track = None
+    if avatar == 'photo':
+        log(f'5/{ns} animating the avatar')
+        track = avatar_track(make_avatar(Path(E('AVATAR')).expanduser().resolve(), items, narration, work, wfl),
+                             work, venc)
+
+    log(f'{ns - 1}/{ns} rendering slide clips')
     dot = make_dot(work)
     cdir = work / 'clips'
     cdir.mkdir(exist_ok=True)
@@ -1415,13 +1824,14 @@ def run_deck():
             f.unlink()
     log(f'   Encoder: {venc}')
 
-    log('6/6 assembling video')
+    log(f'{ns}/{ns} assembling video')
     lst = work / 'clips.txt'
     lst.write_text(''.join(f"file '{c}'\n" for c in clips))
     cmd = ['ffmpeg', '-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', lst, '-i', narr]
     subs, graph, nin = E('SUBS', 'soft'), None, 2
-    if E('AVATAR'):
-        cmd += ['-i', Path(E('AVATAR')).resolve()]
+    if avatar:                       # the animated photo (pieces) or a ready video; ffmpeg runs in WORK
+        cmd += (['-f', 'concat', '-safe', '0', '-i', track] if track
+                else ['-i', Path(E('AVATAR')).expanduser().resolve()])
         nin = 3
         m = 30
         pos = {'br': (f'W-w-{m}', f'H-h-{m}'), 'bl': (str(m), f'H-h-{m}'), 'tr': (f'W-w-{m}', str(m)),
@@ -1450,8 +1860,9 @@ def run_deck():
     cmd += ['-map', '1:a', '-c:a', 'aac', '-b:a', '192k']
     if subs == 'soft':
         cmd += ['-map', f'{nin}:s', '-c:s', 'mov_text', '-metadata:s:s:0', f"language={E('SUB_LANG', 'ger')}"]
-    # machine-readable note that the content is AI-generated
-    cmd += ['-metadata', f"comment={E('AI_META', 'AI-generated narration and highlighting (digilector)')}"]
+    # machine-readable note that the content is AI-generated (the animated photo as well)
+    what = 'narration, avatar and highlighting' if avatar == 'photo' else 'narration and highlighting'
+    cmd += ['-metadata', f"comment={E('AI_META', f'AI-generated {what} (digilector)')}"]
     cmd += ['-movflags', '+faststart', out]
     run(cmd, cwd=work)
     shutil.copy(srt, out.with_suffix('.srt'))

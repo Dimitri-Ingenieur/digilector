@@ -1,39 +1,41 @@
 #!/usr/bin/env bash
 # Test of the web interface without GPU or network: digilector_web.py against a fake audilekt
-# (tests/fake_speech_server.py with the voices test and anna) and without LLM (keyword matching).
-# Uploads, checks of the settings, a job with speaker text (one sentence contains WARNME, which the
-# fake flags), downloads, the flagged sentence again, avatar, shared cache, queue, cancel, delete
-# and a restart of the service. A sentence with SLOWME keeps the fake busy for 60 s.
+# (tests/fake_speech_server.py with the voices test and anna), a fake ComfyUI (tests/fake_comfy_server.py)
+# and without LLM (keyword matching). Uploads, checks of the settings, a job with speaker text (one
+# sentence contains WARNME, which the fake flags), downloads, the flagged sentence again, avatar video
+# and photo, shared cache, queue, cancel, delete and a restart of the service. A sentence with SLOWME
+# keeps the fake busy for 60 s.
 #   tests/web_test.sh [output_dir]
-# Ports: SPEECH_PORT (18190), WEB_PORT (18191), FREE_PORT (18199, must stay unused: the LLM URL).
+# Ports: SPEECH_PORT (18190), WEB_PORT (18191), COMFY_PORT (18192), FREE_PORT (18199, must stay unused:
+# the LLM URL).
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$(mktemp -d)}"
 mkdir -p "$OUT" && cd "$OUT" || exit 1
 OUT="$(pwd)"
-SP=${SPEECH_PORT:-18190} WP=${WEB_PORT:-18191} NP=${FREE_PORT:-18199}
+SP=${SPEECH_PORT:-18190} WP=${WEB_PORT:-18191} CP=${COMFY_PORT:-18192} NP=${FREE_PORT:-18199}
 
 # settings from the calling shell would change the runs
 for v in $(compgen -e); do
-  case "$v" in TTS*|LLM_*|WEB_*|FAKE_*|MAP|STOP_AFTER|WORK|ALLOW_REMOTE|SERVER_TIMEOUT|DEBUG) unset "$v" ;; esac
+  case "$v" in TTS*|LLM_*|WEB_*|COMFY_*|AVATAR*|FAKE_*|MAP|STOP_AFTER|WORK|ALLOW_REMOTE|SERVER_TIMEOUT|DEBUG) unset "$v" ;; esac
 done
 export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}" NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export PYTHONIOENCODING=utf-8
 
 port_open() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
-for p in "$SP" "$WP" "$NP"; do
+for p in "$SP" "$WP" "$CP" "$NP"; do
   if port_open "$p"; then
-    echo "port $p is in use - choose others via SPEECH_PORT, WEB_PORT and FREE_PORT"
+    echo "port $p is in use - choose others via SPEECH_PORT, WEB_PORT, COMFY_PORT and FREE_PORT"
     exit 1
   fi
 done
 
 LOG="$OUT/calls.jsonl"
 : > "$LOG"
-rm -rf data
-FAKE_PID= WEB_PID=
+rm -rf data fake_comfy
+FAKE_PID= COMFY_PID= WEB_PID=
 cleanup() {
-  for p in $WEB_PID $FAKE_PID; do
+  for p in $WEB_PID $FAKE_PID $COMFY_PID; do
     kill "$p" 2>/dev/null
     wait "$p" 2>/dev/null
   done
@@ -43,11 +45,15 @@ FAKE_VOICES=test,anna python3 "$ROOT/tests/fake_speech_server.py" --port "$SP" -
 FAKE_PID=$!
 for _ in $(seq 50); do port_open "$SP" && break; sleep 0.1; done
 port_open "$SP" || { echo "fake audilekt did not start:"; cat fake_speech.out; exit 1; }
+FAKE_COMFY_DELAY=0.4 python3 "$ROOT/tests/fake_comfy_server.py" --port "$CP" --log "$LOG" > fake_comfy.out 2>&1 &
+COMFY_PID=$!
+for _ in $(seq 50); do port_open "$CP" && break; sleep 0.1; done
+port_open "$CP" || { echo "fake ComfyUI did not start:"; cat fake_comfy.out; exit 1; }
 
 start_web() {
   WEB_HOST=127.0.0.1 WEB_PORT=$WP WEB_DATA="$OUT/data" WEB_TITLE="digilector test" WEB_MAX_UPLOAD_MB=1 \
     TTS=speech TTS_URL="http://127.0.0.1:$SP/v1/audio/speech" LLM_URL="http://127.0.0.1:$NP/v1" \
-    python3 "$ROOT/digilector_web.py" >> web.out 2>&1 &
+    COMFY_URL="http://127.0.0.1:$CP" AVATAR_CHUNK=6 python3 "$ROOT/digilector_web.py" >> web.out 2>&1 &
   WEB_PID=$!
   for _ in $(seq 100); do port_open "$WP" && return 0; sleep 0.1; done
   echo "digilector web did not start:"
@@ -74,6 +80,7 @@ EOF
 # slow_notes TAG: notes_TAG.txt, whose sentence with "SLOWME TAG" keeps the fake busy for 60 s
 slow_notes() { sed "s/The energy density/SLOWME $1 The energy density/" notes.txt > "notes_$1.txt"; }
 ffmpeg -v error -y -f lavfi -i testsrc=size=320x320:rate=25:duration=3 -pix_fmt yuv420p Kopf.mp4 || exit 1
+ffmpeg -v error -y -f lavfi -i testsrc2=size=400x500 -frames:v 1 Kopf.png || exit 1
 
 FAILED=0
 ok()     { echo "ok    $1"; }
@@ -150,8 +157,8 @@ gone() {
   done
   return 1
 }
-# q EXPR: Python expression over the requests to the fake since MARK - c: all, sp: POST
-# /v1/audio/speech, stops: POST /api/backend/stop
+# q EXPR: Python expression over the requests to the fakes since MARK - c: all, sp: POST
+# /v1/audio/speech, stops: POST /api/backend/stop, prompts: POST /prompt to the fake ComfyUI
 mark() { MARK=$(wc -l < "$LOG"); }
 q() {
   python3 - "$LOG" "$MARK" "$1" <<'EOF'
@@ -160,6 +167,7 @@ log, mark, expr = sys.argv[1:]
 c = [json.loads(line) for line in open(log, encoding='utf-8').read().splitlines()[int(mark):]]
 sp = [x for x in c if x['path'] == '/v1/audio/speech']
 stops = [x for x in c if x['path'] == '/api/backend/stop']
+prompts = [x for x in c if x['path'] == '/prompt']
 print(eval(f'({expr})'))
 EOF
 }
@@ -174,8 +182,8 @@ expect "1 health" healthy "$(val "d['status']")"
 req GET /api/config
 expect "1 config: title, upload limit, TTS" "('digilector test', 1.0, 'speech')" \
   "$(val "d['title'], d['max_upload_mb'], d['tts']")"
-expect "1 voices, state of audilekt and LLM" "(['test', 'anna'], 'off', 'down')" \
-  "$(state "s['voices'], s['tts']['state'], s['llm']")"
+expect "1 voices, state of audilekt, LLM and ComfyUI" "(['test', 'anna'], 'off', 'down', 'up')" \
+  "$(state "s['voices'], s['tts']['state'], s['llm'], s['comfy']")"
 
 echo "== 2 uploads and settings"
 echo "no deck" > notes.doc
@@ -292,6 +300,43 @@ post "/api/jobs/$J/rerun" '{"avatar": null}'
 expect "5 avatar removed" "done ''" "$(wait_job "$J" 4) $(state "repr(J['$J']['avatar'])")"
 check "5 its video deleted" "[ ! -e 'data/jobs/$J/avatar.mp4' ]"
 
+echo "== 5b photo as avatar, animated by the fake ComfyUI"
+echo "no png" > kaputt.png
+up kaputt.png
+expect "5b .png that is none" "415 True" "$CODE $(val "'kein Bild' in d['error']")"
+up Kopf.png
+AV=$UP
+expect "5b photo" "201 avatar" "$CODE $(val "d['kind']")"
+mark
+post "/api/jobs/$J/rerun" "{\"avatar\": \"$AV\"}"
+for _ in $(seq 240); do [ "$(state "J['$J'].get('step')")" = avatar ] && break; sleep 0.25; done
+expect "5b own stage while ComfyUI works: step 5 of 7" "(5, 7, 'avatar', True)" \
+  "$(state "J['$J']['stage'], J['$J']['stages'], J['$J']['step'], J['$J']['total'] > 0")"
+expect "5b done" done "$(wait_job "$J" 5)"
+expect "5b avatar of the job" "Kopf.png" "$(state "J['$J']['avatar']")"
+expect "5b no new speech, one prompt per piece" True \
+  "$(q "len(sp) == 0 and len(prompts) == len(open('data/jobs/$J/work/avatar.tsv').read().splitlines()) - 1 > 1")"
+check "5b photo in the job folder" "[ -f 'data/jobs/$J/avatar.png' ]"
+req GET "/files/$J/mp4"
+cp body avatar.mp4
+expect "5b avatar in the bottom right corner of the video" True "$(python3 - <<'EOF'
+import subprocess
+
+
+def crop(f):     # 100 x 100 inside the avatar (320 px high, 30 px from the corner), at 1 s
+    return subprocess.run(['ffmpeg', '-v', 'error', '-ss', '1', '-i', f, '-frames:v', '1', '-vf',
+                           'crop=100:100:1100:500', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'],
+                          capture_output=True).stdout
+
+
+a, b = crop('video.mp4'), crop('avatar.mp4')
+print(len(a) == len(b) == 10000 and sum(abs(x - y) for x, y in zip(a, b)) / 10000 > 20)
+EOF
+)"
+mark
+post "/api/jobs/$J/rerun" '{"params": {"voice": "test", "STYLE": "box", "SIZE": "1280x720", "FPS": "25"}}'
+expect "5b other settings: avatar from the cache" "done 0" "$(wait_job "$J" 6) $(q 'len(prompts)')"
+
 echo "== 6 new job, same deck and voice: sentences from the shared cache"
 up demo.pptx
 D=$UP
@@ -301,8 +346,9 @@ new "{\"files\": {\"deck\": \"$D\", \"notes\": \"$UP\"}, \"params\": {\"voice\":
 J2=$JOB
 expect "6 done" done "$(wait_job "$J2" 1)"
 expect "6 no speech request" 0 "$(q 'len(sp)')"
-expect "6 caches shared" "$(readlink -f data/cache/tts) $(readlink -f data/cache/map)" \
-  "$(readlink -f "data/jobs/$J2/work/tts") $(readlink -f "data/jobs/$J2/work/map_cache")"
+expect "6 caches shared" \
+  "$(readlink -f data/cache/tts) $(readlink -f data/cache/map) $(readlink -f data/cache/avatar)" \
+  "$(readlink -f "data/jobs/$J2/work/tts") $(readlink -f "data/jobs/$J2/work/map_cache") $(readlink -f "data/jobs/$J2/work/avatar")"
 
 echo "== 7 queue, cancel"
 slow_notes S1

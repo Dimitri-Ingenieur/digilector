@@ -97,10 +97,10 @@ video{display:block;width:100%;margin-top:.9rem;aspect-ratio:16/9;background:#00
   <form id="add">
     <fieldset id="box" disabled>
       <div id="drop">
-        <input id="file" type="file" multiple accept=".pptx,.pdf,.txt,.md,.mp4,.mov,.m4v,.webm,.mkv">
+        <input id="file" type="file" multiple accept=".pptx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.mp4,.mov,.m4v,.webm,.mkv">
         <label id="pick" for="file">Präsentation wählen</label>
         <span>oder hierher ziehen</span>
-        <span class="small">PPTX mit Sprechernotizen, dazu wahlweise der PDF-Export aus PowerPoint, ein Sprechertext (.txt) und ein Avatar-Video</span>
+        <span class="small">PPTX mit Sprechernotizen, dazu wahlweise der PDF-Export aus PowerPoint, ein Sprechertext (.txt) und als Avatar ein Porträtfoto, das mitspricht, oder ein Video</span>
         <ul id="chosen" aria-label="Gewählte Dateien" hidden></ul>
       </div>
       <div id="opts">
@@ -195,7 +195,9 @@ video{display:block;width:100%;margin-top:.9rem;aspect-ratio:16/9;background:#00
 const $=s=>document.querySelector(s), ACTIVE=new Set(['queued','running','cancelling']);
 const items=new Map(), list=$('#list'), err=$('#err'), go=$('#go'), box=$('#box'), drop=$('#drop'), fileInput=$('#file');
 const fields=[...document.querySelectorAll('[data-key]')], STORE='digilector.settings';
-const KIND={'.pptx':'deck','.pdf':'pdf','.txt':'notes','.md':'notes','.mp4':'avatar','.mov':'avatar','.m4v':'avatar','.webm':'avatar','.mkv':'avatar'};
+const KIND={'.pptx':'deck','.pdf':'pdf','.txt':'notes','.md':'notes'};
+for(const x of['.png','.jpg','.jpeg','.webp','.mp4','.mov','.m4v','.webm','.mkv'])KIND[x]='avatar';
+const isPhoto=n=>/\.(png|jpe?g|webp)$/i.test(n);
 const ROLE={deck:'Präsentation',pdf:'PDF-Export',notes:'Sprechertext',avatar:'Avatar'};
 const LABEL={STYLE:{box:'Rahmen',spot:'Spotlight',dot:'Laserpunkt',both:'Rahmen und Laserpunkt'},
   SUBS:{soft:'Untertitel als Spur',burn:'Untertitel eingebrannt',off:'ohne Untertitel'},
@@ -237,19 +239,22 @@ function fillVoices(voices,reset){
 }
 
 // ---- jobs
-const STEP={1:'Präsentation wird gelesen.',2:'Folien werden gerendert.',3:'Sätze werden den Folienelementen zugeordnet.',
-  4:'Sprachausgabe.',5:'Folien werden kodiert.',6:'Video wird zusammengesetzt.'};
+const STEP={read:'Präsentation wird gelesen.',render:'Folien werden gerendert.',map:'Sätze werden den Folienelementen zugeordnet.',
+  tts:'Sprachausgabe.',avatar:'Avatar wird animiert.',clips:'Folien werden kodiert.',video:'Video wird zusammengesetzt.'};
 function running(j){
   const eta=j.eta!=null&&j.eta>=30?`, noch etwa ${span(j.eta)}`:'';
-  switch(j.stage){
-    case 0:return'Startet.';
-    case 3:return j.detail==='llm_start'?'LLM wird gestartet, danach werden die Sätze zugeordnet.'
-      :j.total?`Zuordnung durch das LLM: ${j.done} von ${plural(j.total,'Folie','Folien')}${eta}.`:STEP[3];
-    case 4:return j.detail==='tts_start'?'audilekt wird gestartet.'
-      :!j.total?STEP[4]:j.done?`Sprachausgabe: ${j.done} von ${plural(j.total,'Satz','Sätzen')}${eta}.`
+  if(!j.stage)return'Startet.';
+  switch(j.step){
+    case'map':return j.detail==='llm_start'?'LLM wird gestartet, danach werden die Sätze zugeordnet.'
+      :j.total?`Zuordnung durch das LLM: ${j.done} von ${plural(j.total,'Folie','Folien')}${eta}.`:STEP.map;
+    case'tts':return j.detail==='tts_start'?'audilekt wird gestartet.'
+      :!j.total?STEP.tts:j.done?`Sprachausgabe: ${j.done} von ${plural(j.total,'Satz','Sätzen')}${eta}.`
       :`Sprachausgabe: ${plural(j.total,'Satz','Sätze')}. Ist das Sprachmodell nicht geladen, lädt audilekt es zuerst, das dauert einige Minuten.`;
-    case 5:return j.total?`Folien werden kodiert: ${j.done} von ${j.total}${eta}.`:STEP[5];
-    default:return STEP[j.stage]}}
+    case'avatar':return j.detail==='comfy_start'?'ComfyUI wird gestartet, danach wird der Avatar animiert.'
+      :!j.total?STEP.avatar:j.done?`Avatar wird animiert: ${j.done} von ${plural(j.total,'Abschnitt','Abschnitten')}${eta}.`
+      :`Avatar wird animiert: ${plural(j.total,'Abschnitt','Abschnitte')}. Für den ersten lädt ComfyUI das Modell, das dauert einige Minuten.`;
+    case'clips':return j.total?`Folien werden kodiert: ${j.done} von ${j.total}${eta}.`:STEP.clips;
+    default:return STEP[j.step]||'Läuft.'}}
 function say(j){switch(j.status){
   case'queued':return j.position>1?`Wartet, ${plural(j.position-1,'Auftrag','Aufträge')} davor.`:'Startet gleich.';
   case'running':return running(j);
@@ -277,12 +282,12 @@ function buildActions(e,j){
   if(j.status==='queued'||j.status==='running')a.append(button('Abbrechen',()=>call(`/api/jobs/${j.id}/cancel`)));
   if(j.status==='done'){a.append(link('MP4 laden',`/files/${j.id}/mp4?dl=1`,'save'));
     if(f.has('srt'))a.append(link('Untertitel',`/files/${j.id}/srt?dl=1`));
-    if(f.has('wav'))a.append(link('Tonspur',`/files/${j.id}/wav?dl=1`,'','Die Sprachaufnahme als WAV, etwa um daraus einen Avatar zu erzeugen'));
+    if(f.has('wav'))a.append(link('Tonspur',`/files/${j.id}/wav?dl=1`,'','Die Sprachaufnahme als WAV'));
     if(f.has('tsv'))a.append(link('Zuordnung',`/files/${j.id}/tsv?dl=1`,'','Welcher Satz welches Folienelement markiert (TSV)'))}
   if(ACTIVE.has(j.status))return;
   if(j.status==='failed'||j.status==='cancelled')a.append(button('Fortsetzen',()=>call(`/api/jobs/${j.id}/rerun`),'Noch einmal starten, schon Fertiges kommt aus dem Cache'));
   a.append(button(j.avatar?'Avatar ersetzen':'Avatar hinzufügen',()=>e.avatarPick.click(),
-    'Talking-Head-Video, erzeugt aus der Tonspur dieses Videos (z. B. in ComfyUI). Nur der letzte Schritt wird neu berechnet.'));
+    'Ein Porträtfoto (PNG, JPG, WEBP), das ComfyUI mit der Tonspur sprechen lässt, oder ein fertiges Talking-Head-Video. Sprachausgabe und Zuordnung kommen aus dem Cache.'));
   if(j.avatar)a.append(button('Avatar entfernen',()=>call(`/api/jobs/${j.id}/rerun`,'POST',{avatar:null})));
   a.append(button('Neu mit den aktuellen Einstellungen',()=>call(`/api/jobs/${j.id}/rerun`,'POST',{params:params()}),
     'Dieselben Dateien mit den Einstellungen im Formular; Sprachausgabe und Zuordnung kommen aus dem Cache'));
@@ -304,16 +309,16 @@ async function showLog(e){
   e.logBusy=false}
 function make(j){
   const e=document.createElement('article');e.className='job';e.dataset.id=j.id;
-  e.innerHTML='<h2></h2><p class="state"></p><div class="bar" role="img" hidden><i></i><i></i><i></i><i></i><i></i><i></i></div>'
+  e.innerHTML='<h2></h2><p class="state"></p><div class="bar" role="img" hidden></div>'
     +'<div class="player"></div><p class="meta"></p><details class="warn" hidden><summary></summary><ol></ol></details>'
     +'<details class="log" hidden><summary>Protokoll</summary><pre tabindex="0"></pre></details><div class="actions"></div>'
-    +'<input type="file" accept=".mp4,.mov,.m4v,.webm,.mkv,video/*" hidden>';
+    +'<input type="file" accept=".png,.jpg,.jpeg,.webp,.mp4,.mov,.m4v,.webm,.mkv,image/*,video/*" hidden>';
   e.querySelector('h2').textContent=j.title;
   for(const[k,s]of Object.entries({stateLine:'.state',bar:'.bar',player:'.player',metaLine:'.meta',warn:'.warn',warnSummary:'.warn summary',
     warnList:'.warn ol',logBox:'.log',log:'.log pre',actions:'.actions',avatarPick:'input[type=file]'}))e[k]=e.querySelector(s);
   e.logBox.addEventListener('toggle',()=>{if(e.logBox.open)showLog(e)});
   e.avatarPick.addEventListener('change',async()=>{const f=e.avatarPick.files[0];e.avatarPick.value='';if(!f)return;
-    if(kindOf(f.name)!=='avatar')return complain(`${f.name}: Als Avatar geht ein Video (.mp4, .mov, .webm, .mkv).`);
+    if(kindOf(f.name)!=='avatar')return complain(`${f.name}: Als Avatar geht ein Foto (.png, .jpg, .webp) oder ein Video (.mp4, .mov, .webm, .mkv).`);
     e.uploading=true;e.stateLine.textContent='Avatar wird hochgeladen …';
     const u=await upload(f,p=>{e.stateLine.textContent=`Avatar wird hochgeladen … ${p} %`});e.uploading=false;
     if(u.error)return complain(u.error);await call(`/api/jobs/${e.job.id}/rerun`,'POST',{avatar:u.id})});
@@ -323,9 +328,10 @@ function update(e,j){
   if(!e.uploading)e.stateLine.textContent=say(j);
   e.metaLine.textContent=meta(j);
   const run=j.status==='running'||j.status==='cancelling';e.bar.hidden=!run;
-  if(run){[...e.bar.children].forEach((b,i)=>{const s=i+1;b.className=s<j.stage?'done':s===j.stage?'now':'';
+  if(run){const n=j.stages||6;if(e.bar.children.length!==n)e.bar.replaceChildren(...Array.from({length:n},()=>document.createElement('i')));
+    [...e.bar.children].forEach((b,i)=>{const s=i+1;b.className=s<j.stage?'done':s===j.stage?'now':'';
       b.style.setProperty('--p',s===j.stage&&j.total?`${Math.round(100*j.done/j.total)}%`:'0%')});
-    e.bar.setAttribute('aria-label',`Schritt ${j.stage||1} von 6`)}
+    e.bar.setAttribute('aria-label',`Schritt ${j.stage||1} von ${n}`)}
   const v=e.player.querySelector('video'),src=`/files/${j.id}/mp4?v=${j.finished}`;
   if(j.status==='done'){if(!v||v.dataset.src!==src){const n=document.createElement('video');n.controls=true;n.preload='none';n.playsInline=true;
       n.dataset.src=src;n.src=src;if(j.poster)n.poster=`/files/${j.id}/poster?v=${j.finished}`;e.player.replaceChildren(n)}}
@@ -345,12 +351,16 @@ function status(s){
     else if(st)bad.push(`audilekt meldet ${st}.`)}
   else if(tts.mode)t.push(tts.mode==='dummy'?'Sprachausgabe: Testton (TTS=dummy).':'Sprachausgabe über TTS_CMD.');
   t.push({up:'LLM bereit.',start:'LLM wird bei Bedarf gestartet.',down:'Kein LLM erreichbar: Zuordnung über Stichworte.'}[s.llm]||'');
+  if(s.comfy==='up')t.push('ComfyUI bereit für Foto-Avatare.');
+  else if(s.comfy==='start')t.push('ComfyUI wird für Foto-Avatare bei Bedarf gestartet.');
+  else if(picked.some(f=>isPhoto(f.name)))bad.push('ComfyUI antwortet nicht: Für ein Foto als Avatar bitte ComfyUI starten.');
   const g=s.gpu;if(g)t.push(`GPU ${g.util} %, Speicher ${Math.round(g.used_gib)} von ${Math.round(g.total_gib)} GB.`);
   const p=$('#status');p.replaceChildren();
   for(const m of bad){const b=document.createElement('span');b.className='bad';b.textContent=m+' ';p.append(b)}
   p.append(t.filter(Boolean).join(' '))}
+let lastState=null;
 function draw(s){
-  lastVoices=s.voices;fillVoices(s.voices);
+  lastState=s;lastVoices=s.voices;fillVoices(s.voices);
   $('#voice').hidden=$('#voiceLabel').hidden=C.tts!=='speech';
   const seen=new Set(s.jobs.map(j=>j.id));
   for(const[id,e]of items)if(!seen.has(id)){e.remove();items.delete(id)}
@@ -379,11 +389,11 @@ function showChosen(){
     const b=document.createElement('b');b.textContent=ROLE[kindOf(f.name)]+': ';name.append(b,`${f.name} (${size(f.size)})`);
     x.type='button';x.textContent='×';x.title='Entfernen';x.setAttribute('aria-label',`${f.name} entfernen`);
     x.onclick=()=>{picked=picked.filter(c=>c!==f);showChosen()};li.append(name,x);return li}));
-  ul.hidden=!picked.length;ready()}
+  ul.hidden=!picked.length;ready();if(lastState)status(lastState)}
 function choose(files){
   const problems=[];
   for(const f of files){const k=kindOf(f.name);
-    if(!k)problems.push(`${f.name}: Erwartet werden .pptx, dazu wahlweise .pdf, .txt und ein Video.${/\.ppt$/i.test(f.name)?' Alte .ppt-Dateien bitte als .pptx speichern.':''}`);
+    if(!k)problems.push(`${f.name}: Erwartet werden .pptx, dazu wahlweise .pdf, .txt und als Avatar ein Foto oder Video.${/\.ppt$/i.test(f.name)?' Alte .ppt-Dateien bitte als .pptx speichern.':''}`);
     else if(f.size>C.max_upload_mb*1048576)problems.push(`${f.name} ist größer als ${C.max_upload_mb} MB.`);
     else{if(k!=='deck')picked=picked.filter(c=>kindOf(c.name)!==k);   // one PDF, speaker text and avatar each
       if(!picked.some(c=>c.name===f.name&&c.size===f.size&&c.lastModified===f.lastModified))picked.push(f)}}
