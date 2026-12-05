@@ -20,9 +20,13 @@ localhost oder im LAN.
 - **Folien wie sie sind:** gerendert aus der PPTX mit LibreOffice oder aus deinem eigenen
   PDF-Export von PowerPoint für exaktes Aussehen. Ausgeblendete Folien werden übersprungen.
 - **Sprechertext** aus den Folien-Notizen oder aus einer eigenen Textdatei.
-- **Eine Stimme deiner Wahl:** [Fish Audio Drama 3](https://huggingface.co/fishaudio/drama-3) über den
-  lokalen fish-speech-Server – mit 10–30 s Referenzaufnahme (deine eigene oder eine synthetische
-  Stimme) oder mit einer Stimme, die das Modell selbst wählt – oder jede andere TTS über einen Befehl.
+- **Eine Stimme deiner Wahl:** [Fish Audio Drama 3](https://huggingface.co/fishaudio/drama-3) über die
+  Speech-API des lokalen Dienstes [audilekt](https://github.com/Dimitri-Ingenieur/audilekt) – mit einer
+  Stimme aus dessen Ordner `voices/` (deine eigene oder eine synthetische) – oder jede andere TTS über
+  einen Befehl.
+- **Qualitätskontrolle:** audilekt prüft jeden Satz auf Stille, zu kurze Takes und Endlosschleifen und
+  erzeugt ihn bei Bedarf neu. Sätze ohne sauberen Take landen in `tts_warnings.tsv` und lassen sich
+  mit `TTS_RETRY_WARNED=1` neu erzeugen.
 - **Weiß, worüber du sprichst:** Ein lokales LLM (jeder OpenAI-kompatible Server wie vLLM oder
   `llama-server` aus llama.cpp) ordnet jeden Satz einem Folienelement zu, auf Wunsch mit Blick auf
   das Folienbild. Ohne LLM übernimmt ein Stichwortabgleich.
@@ -33,8 +37,8 @@ localhost oder im LAN.
 - **Exakt synchron:** TTS pro Satz, bildgenaues Audio/Video, Untertitel (SRT + MP4-Spur),
   Lautheitsnormalisierung.
 - **Schnelle Wiederholungen:** TTS pro Satz und Video pro Folie im Cache, nur Änderungen werden neu berechnet.
-- **GPU-schonend:** startet TTS- und LLM-Dienst nur bei Bedarf und beendet sie danach, jede Phase
-  bekommt den ganzen VRAM.
+- **GPU-schonend:** startet TTS- und LLM-Dienst nur bei Bedarf und beendet sie danach; audilekt gibt
+  seinen VRAM vor dem LLM-Start und nach der TTS-Phase frei, jede Phase bekommt den ganzen VRAM.
 - **Avatar (optional):** Talking-Head-Video aus der Tonspur einblenden.
 - **Als KI-erzeugt gekennzeichnet:** Jedes Video trägt einen Hinweis in den Metadaten, `AI_LABEL`
   blendet zusätzlich einen sichtbaren ein.
@@ -47,9 +51,11 @@ du durch Zuschauen und Zuhören lernen kannst.
 - **Stimmen und Gesichter:** Klone nur deine eigene Stimme oder eine Stimme, deren Inhaber
   ausdrücklich zugestimmt hat. Die Stimme eines Menschen ist ein personenbezogenes Datum und durch
   sein Persönlichkeitsrecht geschützt; sie ohne Erlaubnis zu verwenden, kann rechtswidrig sein.
-  Dasselbe gilt für das Porträt eines Avatars. Eine echte Stimme brauchst du gar nicht: Ohne
-  Referenz wählt das TTS-Modell eine eigene Stimme, oder du entwirfst eine synthetische Stimme (zum
-  Beispiel mit Qwen3-TTS VoiceDesign) und nutzt sie als Referenz.
+  Dasselbe gilt für das Porträt eines Avatars. Mit audilekt wählt das Modell nie selbst eine
+  Stimme: Jeder Satz wird mit einer Stimme aus dem Ordner `voices/` von audilekt gesprochen (oder mit
+  der Probe aus `TTS_REF_WAV`) – deiner eigenen oder einer synthetischen. Eine echte Stimme brauchst
+  du gar nicht: Entwirf eine synthetische Stimme (zum Beispiel mit Qwen3-TTS VoiceDesign) und lege
+  sie dort ab.
 - **Keine Täuschung:** Erwecke mit digilector nicht den Eindruck, eine reale Person habe etwas
   gesagt, was sie nicht gesagt hat, und gib erzeugte Videos nicht als Aufzeichnung eines echten
   Vortrags aus.
@@ -70,14 +76,15 @@ du durch Zuschauen und Zuhören lernen kannst.
 1. PPTX lesen (python-pptx): Formen, Gruppen, Tabellen, Bilder, Notizen.
 2. PDF → PNG rendern (LibreOffice, Poppler), Textzeilen-Boxen aus dem PDF übernehmen.
 3. Notizen in Sätze zerlegen, jeden Satz einem Element zuordnen (LLM, Stichworte oder Marker).
-4. Jeden Satz synthetisieren, Tonspur pro Folie mit Pausen bauen → exakte Zeiten.
+4. Jeden Satz synthetisieren (audilekt), Tonspur pro Folie mit Pausen bauen → exakte Zeiten.
 5. Jede Folie mit FFmpeg rendern (`drawbox`, `overlay` + `sendcmd`), aneinanderhängen, Ton und
    Untertitel einbinden.
 
 ## Voraussetzungen
 
 - Linux, Python ≥ 3.10, FFmpeg, LibreOffice Impress, Poppler (`pdftoppm`, `pdftotext`)
-- Stimme: NVIDIA-GPU mit ≥ 48 GB VRAM für Drama 3 – oder jede andere TTS über `TTS=cmd`
+- Stimme: [audilekt](https://github.com/Dimitri-Ingenieur/audilekt) mit Drama 3 (NVIDIA-GPU mit
+  ≥ 48 GB VRAM) – oder jede andere TTS über `TTS=cmd`
 - Zuordnung (optional): lokaler OpenAI-kompatibler LLM-Server; ein multimodales Modell ermöglicht `LLM_VISION=1`
 - Deutsche und englische Sprechertexte (die Satztrennung kennt beide)
 
@@ -96,28 +103,21 @@ pip install .                    # installiert den Befehl `digilector` (einzige 
 cp digilector.env.example digilector.env    # danach die Pfade anpassen
 ```
 
-**Stimme (fish-speech + Drama 3)** – in einer eigenen conda-Umgebung, andere PyTorch-Stacks
-bleiben unberührt:
-
-```bash
-sudo apt install portaudio19-dev libsox-dev
-git clone https://github.com/fishaudio/fish-speech.git ~/fish-speech && cd ~/fish-speech
-conda create -n fish python=3.12 -y && conda activate fish
-pip install --extra-index-url https://download.pytorch.org/whl/cu129 -e ".[cu129]"
-hf download fishaudio/drama-3 --local-dir checkpoints/drama-3
-# fehlt in checkpoints/drama-3 die codec.pth: hf download fishaudio/s2-pro --local-dir checkpoints/s2-pro
-```
-
-Stimmprobe (optional): 10–30 s saubere Sprache als `sample.wav` aufnehmen – deine eigene oder eine
-synthetische Stimme, siehe [Zweck und verantwortungsvolle Nutzung](#zweck-und-verantwortungsvolle-nutzung) –,
-das wortgetreue Transkript daneben in `sample.txt`. Die Probe geht mit jeder Anfrage mit, ein
-Registrieren am Server entfällt. Ohne Probe wählt das Modell eine eigene Stimme, die von Satz zu
-Satz schwanken kann.
+**Stimme (audilekt + Drama 3):** audilekt mit Drama 3 wie in seiner
+[README](https://github.com/Dimitri-Ingenieur/audilekt#installation) beschrieben installieren,
+standardmäßig nach `~/audilekt` (sonst `AUDILEKT_DIR` und `AUDILEKT_PY` in `digilector.env` setzen).
+Deine Stimme kommt als `name.wav` und `name.txt` in den Ordner `voices/` von audilekt (siehe
+[dort](https://github.com/Dimitri-Ingenieur/audilekt#stimmen)) – deine eigene oder eine synthetische,
+siehe [Zweck und verantwortungsvolle Nutzung](#zweck-und-verantwortungsvolle-nutzung) –, in
+`digilector.env` dann `TTS_VOICE=name`. Ohne `TTS_VOICE` nimmt audilekt seine erste Stimme.
+Stattdessen kann `TTS_REF_WAV` eine Stimmprobe (Transkript als `.txt` daneben) mit jeder Anfrage
+schicken; audilekt nimmt das nur von localhost an oder mit seinem Token (`TTS_API_KEY`).
 
 ## Schnelltest (ohne GPU)
 
 ```bash
 tests/smoke_test.sh            # baut examples/demo_deck.py und rendert es mit Platzhalter-Ton
+tests/speech_test.sh           # der audilekt-Client gegen ein Fake-audilekt und ein Fake-LLM
 ```
 
 ## Benutzung
@@ -136,8 +136,9 @@ DEBUG=1 STOP_AFTER=map ./digilector.sh vorlesung.pptx
 ./digilector.sh vorlesung.pptx --notes text.txt      # Sprechertext aus Datei ("--- 3" je Folie)
 ```
 
-`digilector.sh` liest `digilector.env` und startet Drama 3 nur für die TTS-Phase. Der Befehl
-`digilector` nimmt dieselben Umgebungsvariablen.
+`digilector.sh` liest `digilector.env`. Läuft audilekt noch nicht, startet es audilekt nur für die
+TTS-Phase; ein bereits laufendes audilekt (z. B. als systemd-Dienst) wird benutzt und nicht
+angetastet. Der Befehl `digilector` nimmt dieselben Umgebungsvariablen.
 
 ### Marker
 
@@ -160,9 +161,15 @@ Alle Optionen sind Umgebungsvariablen (vollständige Liste im Kopf von `digilect
 | `MAP` | `auto` | `auto` (LLM wenn erreichbar), `llm`, `lexical`, `none` |
 | `LLM_URL` / `LLM_SERVER` | `127.0.0.1:8000/v1` / – | LLM-Adresse / Startbefehl, wenn digilector es starten soll |
 | `LLM_VISION` | `0` | zusätzlich das Folienbild mit nummerierten Elementen schicken |
-| `TTS` | `fish` | `fish`, `cmd` (`TTS_CMD`, Text auf stdin, `{out}` = WAV), `dummy` |
-| `TTS_URL` / `TTS_SERVER` | `127.0.0.1:8090` / – | TTS-Adresse / Startbefehl |
-| `TTS_REF_WAV` | – | optionale Stimmprobe (Transkript als `.txt` daneben oder `TTS_REF_TEXT`) |
+| `TTS` | `speech` | `speech` (audilekt), `cmd` (`TTS_CMD`, Text auf stdin, `{out}` = WAV), `dummy` |
+| `TTS_URL` / `TTS_SERVER` | `http://127.0.0.1:8090/v1/audio/speech` / – | Speech-API von audilekt / Startbefehl, wenn digilector es starten soll |
+| `TTS_VOICE` | – | Stimme aus `voices/` von audilekt; leer: die erste Stimme von audilekt |
+| `TTS_REF_WAV` | – | Stimmprobe statt `TTS_VOICE` (Transkript als `.txt` daneben oder `TTS_REF_TEXT`) |
+| `TTS_JOBS` | `8` | parallele Anfragen (`cmd`, `dummy`: `1`); deutlich unter `http_threads` von audilekt (32) halten |
+| `TTS_TIMEOUT` | `1500` | Sekunden je Anfrage; die erste nach einer Pause lädt das Modell |
+| `TTS_RELEASE` | `1` | VRAM von audilekt nach der TTS-Phase freigeben; `0` lässt das Modell geladen (schneller beim Iterieren) |
+| `TTS_RETRY_WARNED` | `0` | `1` erzeugt die Sätze aus `tts_warnings.tsv` neu, den Rest nimmt es aus dem Cache |
+| `TTS_API_KEY` | – | Bearer-Token (`api_token` von audilekt), nötig für `TTS_REF_WAV` und die VRAM-Freigabe von einem anderen Rechner |
 | `AI_LABEL` / `AI_LABEL_POS` | – / `bl` | sichtbarer Hinweis im Video, z. B. `KI-generierte Stimme` / Ecke `tl` `tr` `bl` `br` (`tl` bei `SUBS=burn`) |
 | `PAUSE_START` `PAUSE_SENT` `PAUSE_END` | `0.5` `0.35` `0.8` | Pausen in Sekunden |
 | `SUBS` | `soft` | `soft` (MP4-Spur), `burn`, `off` |
@@ -174,12 +181,16 @@ Alle Optionen sind Umgebungsvariablen (vollständige Liste im Kopf von `digilect
 ## Offline als Prinzip
 
 - digilector verbindet sich nur mit localhost/LAN und bricht sonst ab (`ALLOW_REMOTE=1` übersteuert).
+  Auch audilekt läuft lokal, auf deiner eigenen GPU.
 - Selbst gestartete Dienste bekommen `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1` und
   `VLLM_NO_USAGE_STATS=1`.
-- Antwortet unter der Adresse schon ein Dienst, wird er benutzt und weiterlaufen gelassen. Drama 3
-  braucht daneben aber ≥ 48 GB VRAM – ein dauerhaft laufendes vLLM vorher stoppen oder das LLM über
-  `LLM_SERVER` von digilector starten lassen, dann laufen die Phasen nacheinander.
-- Liegt alles im Cache, wird gar kein Dienst gestartet.
+- Antwortet unter der Adresse schon ein Dienst, wird er benutzt und weiterlaufen gelassen.
+- GPU: audilekt lädt Drama 3 mit dem ersten Satz. digilector bittet audilekt, den VRAM freizugeben
+  (`POST /api/backend/stop`), bevor es ein LLM über `LLM_SERVER` startet, und nach der TTS-Phase. So
+  laufen die Phasen nacheinander (`TTS_RELEASE=0` lässt das Modell geladen, bis audilekt es nach
+  Leerlauf selbst entlädt). Ein dauerhaft laufendes LLM (z. B. vLLM) muss Platz für Drama 3 lassen –
+  oder das LLM über `LLM_SERVER` von digilector starten lassen.
+- Liegt alles im Cache, wird gar kein Dienst kontaktiert.
 
 ## Avatar (optional)
 
@@ -204,23 +215,35 @@ verschwindet nach seinem Ende.
 
 | Meldung | Ursache |
 |---|---|
-| `TTS server exited … out of memory` | ein anderer GPU-Dienst (z. B. vLLM) belegt den VRAM |
+| `no TTS service answers at …` | audilekt läuft nicht und `TTS_SERVER` ist leer: audilekt starten oder `AUDILEKT_DIR` / `TTS_SERVER` setzen |
+| `TTS HTTP 503: … eine Transkription läuft` | während einer Transkription lädt audilekt Drama 3 nicht; später noch einmal |
+| `TTS HTTP 503: … GB frei, … GB nötig` | ein anderer GPU-Dienst (z. B. vLLM) belegt den VRAM |
+| `TTS HTTP 403: …` | Stimmprobe (`TTS_REF_WAV`) von einem anderen Rechner: `TTS_API_KEY` auf den `api_token` von audilekt setzen; bei `… (enable_tts = 0)` ist das Vorlesen in der Konfiguration von audilekt abgeschaltet |
+| `audilekt refused to free the VRAM (HTTP 403)` | dasselbe bei der VRAM-Freigabe von einem anderen Rechner |
+| `voice … not found` / `TTS HTTP 400: Die Stimme … gibt es nicht.` | unbekannte `TTS_VOICE`; die Meldung nennt die Stimmen in `voices/` von audilekt |
+| `TTS warning: slide …, sentence … (zu lang)` | audilekt fand keinen sauberen Take; die Sätze aus `tts_warnings.tsv` anhören, mit `TTS_RETRY_WARNED=1` neu erzeugen |
+| `LLM server exited … out of memory` | ein anderer GPU-Dienst belegt den VRAM (nach `audilekt is busy` ist das TTS-Modell noch geladen) |
 | `… URL … is not local` | Adresse zeigt ins Internet; lokalen Dienst verwenden |
 | `LibreOffice produced no PDF` | eine andere soffice-Instanz läuft |
 | falsche Markierungen | `mapping.tsv` und Debug-Bilder prüfen, Marker setzen, `LLM_VISION=1` probieren |
 
-Server-Logs liegen im Arbeitsordner (`tts_server.log`, `llm_server.log`).
+Server-Logs liegen im Arbeitsordner (`tts_server.log`, `llm_server.log`), das Log von Drama 3 in
+`audilekt/data/backend.log`.
+
+WAVs aus digilector 0.1 (`TTS=fish`) in `<deck>_digilector/tts/` werden nicht mehr genutzt und
+können gelöscht werden.
 
 ## Lizenz
 
 MIT, siehe [LICENSE](LICENSE). Modelle und Werkzeuge, die mit digilector genutzt werden, haben
-eigene Lizenzen (Drama 3: Fish Audio Community License). Bitte lies
-[Zweck und verantwortungsvolle Nutzung](#zweck-und-verantwortungsvolle-nutzung), bevor du eine
-Stimme klonst oder ein Video weitergibst.
+eigene Lizenzen (Drama 3: [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE)).
+**Built with Fish Audio.** Bitte lies [Zweck und verantwortungsvolle Nutzung](#zweck-und-verantwortungsvolle-nutzung),
+bevor du eine Stimme klonst oder ein Video weitergibst.
 
 ## Danksagung
 
 [python-pptx](https://github.com/scanny/python-pptx), [LibreOffice](https://www.libreoffice.org),
 [Poppler](https://poppler.freedesktop.org), [FFmpeg](https://ffmpeg.org),
-[fish-speech](https://github.com/fishaudio/fish-speech). Die Idee eines Cursors, der dem Vortrag
-folgt, stammt aus [Paper2Video](https://github.com/showlab/Paper2Video).
+[audilekt](https://github.com/Dimitri-Ingenieur/audilekt), [SGLang-Omni](https://github.com/sgl-project/sglang-omni)
+und [Fish Audio Drama 3](https://huggingface.co/fishaudio/drama-3). Die Idee eines Cursors, der dem
+Vortrag folgt, stammt aus [Paper2Video](https://github.com/showlab/Paper2Video).

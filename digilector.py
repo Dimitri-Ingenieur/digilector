@@ -2,7 +2,7 @@
 """digilector - End the silence of the slides.
 
 Turns a PowerPoint deck plus speaker notes into a narrated lecture video: every slide is
-shown while its notes are spoken (Fish Audio Drama 3 or any other TTS), and the element that
+shown while its notes are spoken (Drama 3 via audilekt, or any other TTS), and the element that
 is currently being talked about is highlighted (box, spotlight or laser dot). Runs fully local.
 
   digilector deck.pptx [-o deck.mp4] [--pdf export.pdf] [--notes notes.txt]
@@ -22,15 +22,20 @@ digilector can start services itself and stop them afterwards (frees the VRAM):
   TTS_SERVER / LLM_SERVER           start command (run via bash, offline variables set)
   TTS_SERVER_CWD / LLM_SERVER_CWD   working directory     *_SERVER_KEEP=1  keep running
   SERVER_TIMEOUT (900 s)            logs: WORK/tts_server.log, WORK/llm_server.log
-  If a service already answers at the URL, it is used and left alone.
+  If a service already answers at the URL, it is used and left alone (TTS: GET /health -> 200).
+  audilekt is asked to unload its model (POST /api/backend/stop) before digilector starts an LLM
+  and after the TTS stage (TTS_RELEASE).
 
 Environment variables (default in brackets):
   WORK (<out>_digilector)  W (1920) H (1080) FPS (30) JOBS (4) BG (0xFFFFFF)
-  TTS (fish): fish | cmd | dummy
-    TTS_URL (http://127.0.0.1:8090/v1/tts)
-    TTS_REF_WAV (voice sample; transcript from TTS_REF_TEXT or a .txt/.lab next to it)  TTS_REF_ID
-    TTS_SEED (42)  TTS_TEMP  TTS_TOP_P  TTS_API_KEY  TTS_JOBS (1)  TTS_TRIM (1)
-    TTS_EXPAND (1, expands German abbreviations such as "z. B.")
+  TTS (speech): speech | cmd | dummy
+    TTS_URL (http://127.0.0.1:8090/v1/audio/speech): speech API of audilekt (or of sgl-omni serve)
+    TTS_VOICE: voice from audilekt's voices/ (empty: audilekt's first voice)
+    TTS_REF_WAV: inline voice sample instead (transcript from TTS_REF_TEXT or a .txt/.lab next to it)
+    TTS_TEMP  TTS_TOP_P  TTS_TOP_K  TTS_MAX_TOKENS (sent only if set)  TTS_API_KEY (Bearer token)
+    TTS_JOBS (8, cmd/dummy: 1)  TTS_TIMEOUT (1500 s per sentence, the first one loads the model)
+    TTS_RELEASE (1)  TTS_RETRY_WARNED (0, 1 = synthesize the sentences in WORK/tts_warnings.tsv again)
+    TTS_TRIM (1)  TTS_EXPAND (1, expands German abbreviations such as "z. B.")
     TTS_CMD: shell command for TTS=cmd, text on stdin, {out} = target WAV
   MAP (auto): auto | llm | lexical | none     STICKY (1, lexical only)
     LLM_URL (http://127.0.0.1:8000/v1)  LLM_MODEL (first served model)  LLM_API_KEY
@@ -50,17 +55,19 @@ Environment variables (default in brackets):
 import argparse
 import base64
 import hashlib
+import http.client
 import ipaddress
 import json
 import math
+import mimetypes
 import os
 import re
 import shutil
 import signal
 import socket
-import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -142,15 +149,6 @@ def local_ok(url, what, fatal=True):
     return False
 
 
-def tcp_up(url):
-    u = urlparse(url)
-    try:
-        with socket.create_connection((u.hostname, u.port or 80), timeout=1):
-            return True
-    except OSError:
-        return False
-
-
 def tail(path, n=25):
     try:
         return '\n'.join(Path(path).read_text(errors='replace').splitlines()[-n:])
@@ -159,11 +157,14 @@ def tail(path, n=25):
 
 
 @contextmanager
-def managed(name, cmd, cwd, ready, work):
-    """Start a local service, wait until it answers, stop it afterwards (frees the VRAM)."""
+def managed(name, cmd, cwd, ready, work, before_start=None):
+    """Start a local service, wait until it answers, stop it afterwards (frees the VRAM).
+    before_start runs only if the service is really started here."""
     if not cmd or ready():
         yield
         return
+    if before_start:
+        before_start()
     lf = work / f'{name.lower()}_server.log'
     log(f'   starting {name} server (log: {lf})')
     with open(lf, 'ab') as fh:
@@ -729,105 +730,179 @@ def lex_map(els, sents):
 
 # ---------------------------------------------------------------- TTS
 
-def mp_pack(o):
-    """Minimal msgpack encoder (fish-speech /v1/tts expects msgpack)."""
-    if o is None:
-        return b'\xc0'
-    if o is True:
-        return b'\xc3'
-    if o is False:
-        return b'\xc2'
-    if isinstance(o, int):
-        if 0 <= o < 128:
-            return bytes([o])
-        if -32 <= o < 0:
-            return struct.pack('b', o)
-        for lo, hi, code, fmt in ((0, 2**8, 0xcc, '>B'), (0, 2**16, 0xcd, '>H'), (0, 2**32, 0xce, '>I'),
-                                  (0, 2**64, 0xcf, '>Q'), (-2**7, 2**7, 0xd0, '>b'), (-2**15, 2**15, 0xd1, '>h'),
-                                  (-2**31, 2**31, 0xd2, '>i')):
-            if lo <= o < hi:
-                return bytes([code]) + struct.pack(fmt, o)
-        return b'\xd3' + struct.pack('>q', o)
-    if isinstance(o, float):
-        return b'\xcb' + struct.pack('>d', o)
-    if isinstance(o, str):
-        b, n = o.encode(), len(o.encode())
-        if n < 32:
-            return bytes([0xa0 | n]) + b
-        return (b'\xd9' + struct.pack('>B', n) if n < 2**8 else
-                b'\xda' + struct.pack('>H', n) if n < 2**16 else b'\xdb' + struct.pack('>I', n)) + b
-    if isinstance(o, (bytes, bytearray)):
-        n = len(o)
-        return (b'\xc4' + struct.pack('>B', n) if n < 2**8 else
-                b'\xc5' + struct.pack('>H', n) if n < 2**16 else b'\xc6' + struct.pack('>I', n)) + bytes(o)
-    if isinstance(o, (list, tuple)):
-        n = len(o)
-        hd = bytes([0x90 | n]) if n < 16 else (b'\xdc' + struct.pack('>H', n) if n < 2**16 else
-                                               b'\xdd' + struct.pack('>I', n))
-        return hd + b''.join(mp_pack(x) for x in o)
-    if isinstance(o, dict):
-        n = len(o)
-        hd = bytes([0x80 | n]) if n < 16 else (b'\xde' + struct.pack('>H', n) if n < 2**16 else
-                                               b'\xdf' + struct.pack('>I', n))
-        return hd + b''.join(mp_pack(k) + mp_pack(v) for k, v in o.items())
-    raise TypeError(f'msgpack: {type(o)}')
+SAMPLING = (('temperature', 'TTS_TEMP', float), ('top_p', 'TTS_TOP_P', float), ('top_k', 'TTS_TOP_K', int),
+            ('max_new_tokens', 'TTS_MAX_TOKENS', int))
+_SPEECH = None
 
 
-_REFS = None
+def tts_url():
+    return E('TTS_URL', 'http://127.0.0.1:8090/v1/audio/speech')
 
 
-def tts_refs():
-    """Send the voice sample inline: no registration on the server needed."""
-    global _REFS
-    if _REFS is None:
-        _REFS = []
-        if E('TTS_REF_WAV'):
-            wav = Path(E('TTS_REF_WAV'))
+def tts_base():
+    """Scheme, host and port of TTS_URL, for /health, /v1/audio/voices and /api/backend/stop."""
+    u = urlparse(tts_url())
+    return f"{u.scheme}://{u.netloc.rpartition('@')[2]}"
+
+
+def tts_http(url, body=None, timeout=10):
+    """Request to audilekt -> (status, headers, data). HTTP errors are returned, not raised;
+    no connection or a timeout raises OSError."""
+    req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode())
+    if body is not None:
+        req.add_header('content-type', 'application/json')
+    if E('TTS_API_KEY'):
+        req.add_header('authorization', f"Bearer {E('TTS_API_KEY')}")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, r.headers, r.read()
+    except urllib.error.HTTPError as ex:
+        return ex.code, ex.headers, ex.read()
+    except http.client.HTTPException as ex:          # connection broken in the middle of the answer
+        raise OSError(f'{type(ex).__name__}: {ex}') from ex
+
+
+def timed_out(ex):
+    return isinstance(ex, TimeoutError) or isinstance(getattr(ex, 'reason', None), TimeoutError)
+
+
+def api_error(data):
+    """Message of {"error": "..."} (audilekt) or {"error": {"message": "..."}} (sgl-omni serve)."""
+    try:
+        err = json.loads(data)['error']
+        err = err.get('message') if isinstance(err, dict) else err
+        if err:
+            return str(err)
+    except (ValueError, KeyError, TypeError):
+        pass
+    return data[:300].decode('utf-8', 'replace').strip() or '(empty answer)'
+
+
+def speech_health(timeout=3):
+    """HTTP status of GET /health, None if nothing answers."""
+    try:
+        return tts_http(tts_base() + '/health', timeout=timeout)[0]
+    except OSError:
+        return None
+
+
+def speech_up():
+    return speech_health() == 200
+
+
+def speech_setup():
+    """Fields sent with every sentence and their part of the cache key, determined once (before the
+    worker threads start): the voice - inline sample (TTS_REF_WAV), voice name (TTS_VOICE) or none
+    (audilekt takes its first voice) - and the sampling values that are set."""
+    global _SPEECH
+    if _SPEECH is None:
+        body, key = {'response_format': 'wav'}, []
+        ref, name = E('TTS_REF_WAV'), E('TTS_VOICE')
+        if ref:
+            wav = Path(ref)
+            if not wav.is_file():
+                die(f'voice sample not found: {ref} (TTS_REF_WAV)')
             txt = E('TTS_REF_TEXT')
             for ext in ('.txt', '.lab'):
                 if not txt and wav.with_suffix(ext).exists():
                     txt = wav.with_suffix(ext).read_text(encoding='utf-8').strip()
             if not txt:
                 die(f'transcript of the voice sample missing: TTS_REF_TEXT or {wav.with_suffix(".txt")}')
-            _REFS = [{'audio': wav.read_bytes(), 'text': txt}]
-    return _REFS
+            mt = mimetypes.guess_type(wav.name)[0] or ''
+            if mt in ('audio/x-wav', 'audio/wave') or not mt.startswith('audio/'):
+                mt = 'audio/wav'
+            data = wav.read_bytes()
+            body['references'] = [{'data': base64.b64encode(data).decode(), 'media_type': mt, 'text': txt}]
+            key += ['', hashlib.sha1(data).hexdigest()[:16], txt]
+            if name:
+                log(f'   TTS_REF_WAV is set, TTS_VOICE={name} is ignored')
+        else:
+            if name:
+                body['voice'] = name
+            key += [name, '', '']
+        for k, ek, conv in SAMPLING:
+            if E(ek):
+                try:
+                    body[k] = conv(E(ek))
+                except ValueError:
+                    die(f'{ek} must be {"an integer" if conv is int else "a number"}, not {E(ek)!r}')
+            key.append(body.get(k, ''))
+        _SPEECH = body, key
+    return _SPEECH
 
 
-def tts_url():
-    return E('TTS_URL', 'http://127.0.0.1:8090/v1/tts')
-
-
-def tts_fish(text, out):
-    body = {'text': text, 'references': tts_refs(), 'reference_id': E('TTS_REF_ID') or None, 'format': 'wav',
-            'streaming': False, 'use_memory_cache': 'on'}
-    if E('TTS_SEED', '42'):
-        body['seed'] = int(E('TTS_SEED', '42'))
-    for k, ek, conv in (('temperature', 'TTS_TEMP', float), ('top_p', 'TTS_TOP_P', float),
-                        ('max_new_tokens', 'TTS_MAX_TOKENS', int)):
-        if E(ek):
-            body[k] = conv(E(ek))
-    url = tts_url()
-    req = urllib.request.Request(url + ('&' if '?' in url else '?') + 'format=msgpack', data=mp_pack(body))
-    req.add_header('content-type', 'application/msgpack')
-    req.add_header('authorization', f"Bearer {E('TTS_API_KEY', 'YOUR_API_KEY')}")
+def check_voice():
+    """Abort before the first sentence if TTS_VOICE is not one of audilekt's voices. Skipped if
+    /v1/audio/voices gives no JSON with "voices" (e.g. sgl-omni serve)."""
+    name = speech_setup()[0].get('voice')
+    if not name or name == 'default':             # "default" = audilekt's first voice
+        return
     try:
-        with urllib.request.urlopen(req, timeout=900) as r:
-            data = r.read()
-    except urllib.error.HTTPError as ex:
-        die(f'TTS HTTP {ex.code}: {ex.read()[:400]!r}')
-    except urllib.error.URLError as ex:
-        die(f'TTS server not reachable ({url}): {ex}')
+        code, _, data = tts_http(tts_base() + '/v1/audio/voices')
+        voices = json.loads(data)['voices'] if code == 200 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        voices = None
+    if isinstance(voices, list) and name not in voices:
+        die(f"voice {name!r} (TTS_VOICE) not found at {tts_base()}, available: "
+            f"{', '.join(map(str, voices)) or 'none'} (a voice is name.wav + name.txt in audilekt/voices/)")
+
+
+def tts_release(before_llm=False):
+    """Ask audilekt to unload its model and free the VRAM (POST /api/backend/stop), best effort."""
+    if not local_ok(tts_url(), 'TTS', fatal=False):
+        return
+    try:
+        code, _, data = tts_http(tts_base() + '/api/backend/stop', {}, timeout=60)
+    except OSError as ex:                         # nothing answers: no audilekt running
+        if timed_out(ex):
+            log('   audilekt did not confirm that the TTS model was unloaded (timeout)')
+        return
+    try:
+        r = json.loads(data)
+    except ValueError:
+        r = None
+    r = r if isinstance(r, dict) else {}
+    if code == 200 and r.get('stopped'):
+        free = r.get('free_gib')
+        log('   TTS model unloaded' + (f', {free} GiB VRAM free' if free is not None else ''))
+    elif code == 200 and r.get('state') == 'extern':
+        log('   audilekt uses a TTS backend it did not start (extern), its VRAM stays in use')
+    elif code == 409:
+        log(f"   WARNING: audilekt is busy ({r.get('busy', '?')} running), the TTS model stays loaded"
+            + (' - starting the LLM may fail for lack of VRAM' if before_llm else ''))
+    elif code == 403:
+        log('   audilekt refused to free the VRAM (HTTP 403): set TTS_API_KEY to its api_token')
+    elif code not in (200, 404):
+        log(f'   freeing the VRAM failed: HTTP {code}: {api_error(data)}')
+
+
+def tts_speech(text, out):
+    """One sentence via audilekt (POST /v1/audio/speech) -> out; returns X-Audilekt-Warning or ''."""
+    url, tmo = tts_url(), float(E('TTS_TIMEOUT', '1500'))
+    try:
+        code, hdr, data = tts_http(url, {'input': text, **speech_setup()[0]}, timeout=tmo)
+    except OSError as ex:
+        if timed_out(ex):
+            die(f'TTS: no answer within {tmo:.0f} s (TTS_TIMEOUT) for: {text[:80]}')
+        die(f'TTS service not reachable ({url}): {ex}')
+    if code != 200:                  # 403 with a voice name: TTS is switched off in audilekt (enable_tts = 0)
+        hint = code == 403 and 'references' in speech_setup()[0]
+        die(f'TTS HTTP {code}: {api_error(data)}'
+            + ('\n-> set TTS_API_KEY to the api_token of audilekt' if hint else ''))
     if data[:4] != b'RIFF':
-        die(f'TTS returned no WAV: {data[:200]!r}')
+        die(f'TTS returned no WAV (HTTP {code}): {data[:200]!r}')
     out.write_bytes(data)
+    return hdr.get('X-Audilekt-Warning', '')
 
 
 def tts_one(text, out):
-    mode = E('TTS', 'fish')
+    """Synthesize one sentence -> out (48 kHz mono WAV); a warning of audilekt is kept in out.warn."""
+    mode = E('TTS', 'speech')
     raw = out.with_suffix('.raw.wav')
     t = tts_text(text)
-    if mode == 'fish':
-        tts_fish(t, raw)
+    warning = ''
+    if mode == 'speech':
+        warning = tts_speech(t, raw)
     elif mode == 'cmd':
         if not E('TTS_CMD'):
             die('TTS=cmd needs TTS_CMD')
@@ -845,41 +920,90 @@ def tts_one(text, out):
     if E('TTS_TRIM', '1') == '1':
         sr = 'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.05'
         af = ['-af', f'{sr},areverse,{sr},areverse']
-    run(['ffmpeg', '-y', '-v', 'error', '-i', raw, *af, '-ac', '1', '-ar', SR, '-sample_fmt', 's16', out])
+    tmp, warn = out.with_suffix('.tmp.wav'), out.with_suffix('.warn')
+    run(['ffmpeg', '-y', '-v', 'error', '-i', raw, *af, '-ac', '1', '-ar', SR, '-sample_fmt', 's16', tmp])
     raw.unlink()
+    if warning:                      # .warn first: a cached WAV must never lose its warning
+        warn.write_text(warning + '\n', encoding='utf-8')
+    tmp.replace(out)                 # only complete WAVs in the cache, also when a run is interrupted
+    if not warning:
+        warn.unlink(missing_ok=True)
 
 
 def synth_all(texts, work):
+    """Synthesize every distinct sentence once (cached in WORK/tts) -> {text: WAV}."""
     d = work / 'tts'
     d.mkdir(exist_ok=True)
-    mode = E('TTS', 'fish')
-    ref = E('TTS_REF_WAV') if mode == 'fish' else ''
-    if ref and not Path(ref).is_file():
-        die(f'voice sample not found: {ref} (TTS_REF_WAV)')
-    model = re.search(r'--llama-checkpoint-path\s+(\S+)', E('TTS_SERVER'))
-    tag = hsh(mode, E('TTS_REF_ID'), fhash(ref) if ref else '', E('TTS_REF_TEXT'), E('TTS_SEED', '42'),
-              E('TTS_TEMP'), E('TTS_TOP_P'), E('TTS_TRIM', '1'), E('TTS_EXPAND', '1'),
-              model.group(1) if model else '', E('TTS_CMD') if mode == 'cmd' else '')
-    paths, todo = {}, []
+    mode = E('TTS', 'speech')
+    if mode not in ('speech', 'cmd', 'dummy'):
+        die(f'unknown TTS={mode} (speech | cmd | dummy)')
+    # cache key: what the mode uses - not TTS_URL, another port must not discard the cache
+    parts = speech_setup()[1] if mode == 'speech' else [E('TTS_CMD')] if mode == 'cmd' else []
+    tag = hsh(mode, E('TTS_TRIM', '1'), E('TTS_EXPAND', '1'), *parts)
+    retry = E('TTS_RETRY_WARNED') == '1'
+    paths, todo, redo = {}, [], 0
     for t in dict.fromkeys(texts):
         p = d / f'{hsh(tag, t)}.wav'
         paths[t] = p
         if not p.exists():
             todo.append((t, p))
-    if todo:
-        log(f'   {len(todo)} sentences to synthesize ({len(paths) - len(todo)} cached)')
-        done = [0]
+        elif retry and p.with_suffix('.warn').exists():
+            todo.append((t, p))
+            redo += 1
+    if not todo:
+        return paths
+    log(f'   {len(todo)} sentences to synthesize ({len(paths) - len(todo)} cached'
+        + (f', {redo} again because of a TTS warning' if redo else '') + ')')
+    lock, done = threading.Lock(), [0]
 
-        def job(tp):
-            tts_one(*tp)
+    def job(tp):
+        tts_one(*tp)
+        with lock:
             done[0] += 1
-            if done[0] % 10 == 0 or done[0] == len(todo):
-                log(f'   TTS {done[0]}/{len(todo)}')
-        srv = E('TTS_SERVER') if mode == 'fish' else ''
-        with managed('TTS', srv, E('TTS_SERVER_CWD'), lambda: tcp_up(tts_url()), work):
-            with ThreadPoolExecutor(int(E('TTS_JOBS', '1'))) as ex:
-                list(ex.map(job, todo))
+            n = done[0]
+        if n % 10 == 0 or n == len(todo):
+            log(f'   TTS {n}/{len(todo)}')
+    srv = ''
+    if mode == 'speech':
+        srv = E('TTS_SERVER')
+        if not srv:
+            st = speech_health(timeout=10)       # a busy audilekt may answer slowly
+            if st is None:
+                die(f'no TTS service answers at {tts_base()}: start audilekt (python tts_webui.py) '
+                    'or set TTS_SERVER to its start command')
+            if st != 200:
+                die(f'TTS service at {tts_base()} is not ready: GET /health -> HTTP {st}')
+        if not {'voice', 'references'} & speech_setup()[0].keys():
+            log('   no TTS_VOICE or TTS_REF_WAV: audilekt speaks with its first voice')
+    with managed('TTS', srv, E('TTS_SERVER_CWD'), speech_up, work):
+        if mode == 'speech':
+            check_voice()
+        with ThreadPoolExecutor(int(E('TTS_JOBS', '8' if mode == 'speech' else '1'))) as ex:
+            list(ex.map(job, todo))
+        if mode == 'speech' and E('TTS_RELEASE', '1') == '1':
+            tts_release()
     return paths
+
+
+def tts_warnings(items, paths, work):
+    """Sentences audilekt had no clean take for (kept in <hash>.warn): a log line each and
+    WORK/tts_warnings.tsv (an old one is deleted if there are none) -> summary for the end of the run."""
+    rows = []
+    for it in items:
+        for j, (t, _) in enumerate(it['sents'], 1):
+            w = paths[t].with_suffix('.warn')
+            if w.exists():
+                rows.append((it['idx'], j, w.read_text(encoding='utf-8').strip().replace('\t', ' '), t))
+    tsv = work / 'tts_warnings.tsv'
+    if not rows:
+        tsv.unlink(missing_ok=True)
+        return ''
+    for s, j, why, t in rows:
+        log(f'   TTS warning: slide {s}, sentence {j} ({why}): {t[:60]}{"…" if len(t) > 60 else ""}')
+    tsv.write_text('slide\tsentence\twarning\tsentence_text\n'
+                   + ''.join(f'{s}\t{j}\t{why}\t{t}\n' for s, j, why, t in rows), encoding='utf-8')
+    return (f'   {len(rows)} sentence{"s" * (len(rows) != 1)} with TTS warnings, listen to them: {tsv} '
+            '(TTS_RETRY_WARNED=1 synthesizes them again)')
 
 
 def pcm(p):
@@ -1121,7 +1245,9 @@ def main():
                 llm_res[it['idx']] = json.loads(ckey(it).read_text())
         miss = [it for it in todo if it['idx'] not in llm_res]
         if miss:
-            with managed('LLM', srv, E('LLM_SERVER_CWD'), llm_up, work):
+            # audilekt still holds the VRAM from an earlier run: free it before the LLM starts
+            free = (lambda: tts_release(before_llm=True)) if E('TTS', 'speech') == 'speech' else None
+            with managed('LLM', srv, E('LLM_SERVER_CWD'), llm_up, work, before_start=free):
                 if LLM_MODEL or llm_ready():
                     for it in miss:
                         r = llm_map(it['idx'], it['els'], [t for t, _ in it['sents']], g,
@@ -1161,9 +1287,10 @@ def main():
         return
 
     log('4/6 TTS')
-    if E('TTS', 'fish') == 'fish':
+    if E('TTS', 'speech') == 'speech':
         local_ok(tts_url(), 'TTS')
     paths = synth_all([t for it in items for t, _ in it['sents']], work)
+    warned = tts_warnings(items, paths, work)
     ps, pe, pz = float(E('PAUSE_START', '0.5')), float(E('PAUSE_SENT', '0.35')), float(E('PAUSE_END', '0.8'))
     narration, cues, gt = [], [], 0.0
     lead, hold = float(E('HL_LEAD', '0.15')), float(E('HL_HOLD', '0.3'))
@@ -1218,6 +1345,8 @@ def main():
     srt = work / 'subs.srt'
     write_srt(cues, srt)
     if stop == 'tts':
+        if warned:
+            log(warned)
         return
 
     log('5/6 rendering slide clips')
@@ -1283,6 +1412,8 @@ def main():
     nmark = sum(1 for it in items for e in it['map'] if e)
     log(f'done: {out}  ({gt / 60:.1f} min, {len(items)} slides, {nsent} sentences, {nmark} highlighted)')
     log(f"   check the mapping: {work / 'mapping.tsv'}" + (f", elements: {dbg}" if want_som else ''))
+    if warned:
+        log(warned)
 
 
 if __name__ == '__main__':

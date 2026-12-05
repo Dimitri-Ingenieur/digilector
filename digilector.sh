@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # digilector - End the silence of the slides.
-# Wrapper with defaults for a local, offline setup: fish-speech (Drama 3) is started on demand
-# and stopped again after the TTS stage.
+# Wrapper with defaults for a local, offline setup: the voice comes from audilekt (Drama 3). If
+# audilekt is not running yet (e.g. as a systemd service), it is started for the TTS stage only.
 #
 #   ./digilector.sh deck.pptx [-o deck.mp4] [--pdf export.pdf] [--notes notes.txt]
 #
@@ -16,23 +16,26 @@ if [ -f "$ENVF" ]; then
   set +a
 fi
 
-FISH_DIR="${FISH_DIR:-$HOME/fish-speech}"
-FISH_PY="${FISH_PY:-$HOME/miniconda3/envs/fish/bin/python}"
-DRAMA="${DRAMA:-$FISH_DIR/checkpoints/drama-3}"
-CODEC="${CODEC:-$DRAMA/codec.pth}"
-[ -f "$CODEC" ] || CODEC="$(dirname "$DRAMA")/s2-pro/codec.pth"
+# audilekt checkout (contains tts_webui.py) and the Python of its conda environment
+AUDILEKT_DIR="${AUDILEKT_DIR:-$HOME/audilekt}"
+AUDILEKT_PY="${AUDILEKT_PY:-$HOME/miniconda3/envs/audilekt/bin/python}"
 
-export TTS="${TTS:-fish}"
-export TTS_URL="${TTS_URL:-http://127.0.0.1:8090/v1/tts}"
-# voice sample (optional): your own voice or a synthetic one, transcript next to it (sample.txt)
-if [ -z "${TTS_REF_WAV:-}" ] && [ -f "$HOME/voice/sample.wav" ]; then TTS_REF_WAV="$HOME/voice/sample.wav"; fi
+export TTS="${TTS:-speech}"
+export TTS_URL="${TTS_URL:-http://127.0.0.1:8090/v1/audio/speech}"
+# voice: TTS_VOICE = a voice in audilekt/voices/ (recommended) or TTS_REF_WAV = an inline sample with
+# its transcript next to it (sample.txt); ~/voice/sample.wav is used if neither is set
+if [ -z "${TTS_REF_WAV:-}" ] && [ -z "${TTS_VOICE:-}" ] && [ -f "$HOME/voice/sample.wav" ]; then
+  TTS_REF_WAV="$HOME/voice/sample.wav"
+fi
 export TTS_REF_WAV="${TTS_REF_WAV:-}"
-export TTS_SERVER="${TTS_SERVER:-$FISH_PY tools/api_server.py --llama-checkpoint-path $DRAMA --decoder-checkpoint-path $CODEC --listen 127.0.0.1:8090}"
-export TTS_SERVER_CWD="${TTS_SERVER_CWD:-$FISH_DIR}"
+if [ -z "${TTS_SERVER:-}" ] && [ -f "$AUDILEKT_DIR/tts_webui.py" ]; then
+  export TTS_SERVER="$AUDILEKT_PY tts_webui.py" TTS_SERVER_CWD="$AUDILEKT_DIR"
+fi
 
 # LLM for sentence -> element matching. If a service already answers at LLM_URL, it is used
-# (it must leave room for Drama 3, >= 48 GB VRAM). Otherwise digilector starts LLM_SERVER for
-# the matching stage only, see digilector.env.example.
+# (it must leave room for Drama 3, see min_free_gib in audilekt's config). Otherwise digilector
+# starts LLM_SERVER for the matching stage only and asks audilekt to free its VRAM first, see
+# digilector.env.example.
 export LLM_URL="${LLM_URL:-http://127.0.0.1:8000/v1}"
 export LLM_SERVER="${LLM_SERVER:-}"
 
