@@ -46,8 +46,9 @@ localhost oder im LAN.
   oder das Avatar-Modell startet, und nach der TTS-Phase, jede Phase bekommt den ganzen VRAM.
 - **Avatar (optional):** Ein Porträtfoto spricht in einer Ecke mit – lokal in ComfyUI mit
   [LongCat-Video-Avatar](https://huggingface.co/meituan-longcat/LongCat-Video-Avatar-1.6) oder
-  [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3) (Lizenz beachten) animiert, Folie für Folie
-  und im Cache – oder ein fertiges Talking-Head-Video wird eingeblendet.
+  [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3) (Lizenz beachten) animiert, Folie für Folie,
+  im Cache und mit fließenden Übergängen; freigestellt (PNG mit transparentem Hintergrund) erscheint der
+  Kopf direkt auf den Folien – oder ein fertiges Talking-Head-Video wird eingeblendet.
 - **Weboberfläche:** Foliensatz im Browser hochladen (auch vom Smartphone), Stimme und Markierung
   wählen, den Fortschritt verfolgen, das MP4 herunterladen.
 - **Als KI-erzeugt gekennzeichnet:** Jedes Video trägt einen Hinweis in den Metadaten, `AI_LABEL`
@@ -262,12 +263,14 @@ Alle Optionen sind Umgebungsvariablen (vollständige Liste im Kopf von `digilect
 | `SUBS` | `soft` | `soft` (MP4-Spur), `burn`, `off` |
 | `W` `H` `FPS` | `1920` `1080` `30` | Videoformat |
 | `VENC` | `auto` | `h264_nvenc` wenn vorhanden, sonst `libx264` |
-| `AVATAR` | – | Porträtfoto (`.png` `.jpg` `.webp`), das ComfyUI animiert, oder ein Talking-Head-Video |
+| `AVATAR` | – | Porträtfoto (`.png` `.jpg` `.webp`), das ComfyUI animiert – ein PNG mit transparentem Hintergrund erscheint ohne Hintergrund –, oder ein Talking-Head-Video |
 | `AVATAR_H` / `AVATAR_POS` | `320` / `br` | Höhe des Avatars in Pixeln / Ecke `tl` `tr` `bl` `br` |
 | `COMFY_URL` / `COMFY_SERVER` | `http://127.0.0.1:8188` / – | ComfyUI / Startbefehl, wenn digilector es starten soll (in `COMFY_SERVER_CWD`) |
 | `AVATAR_WORKFLOW` | `longcat` | `longcat` (LongCat-Video-Avatar) oder `h3` (MiniMax H3, Lizenz beachten) – die Workflows in `comfyui/` – oder der Pfad eines eigenen ComfyUI-Workflows im API-Format |
 | `AVATAR_CHUNK` | `120`, H3: `14` | längstes Stück Sprache je ComfyUI-Auftrag in Sekunden; ein Stück pro Folie, längere Folien werden in einer Pause geteilt; bei H3 höchstens 15 |
-| `AVATAR_OFFSET` | `0`, H3: `0.25` | den Avatar so viele Sekunden später als die Sprache zeigen (negativ: früher), für einen Mund, der der Stimme vorauseilt |
+| `AVATAR_OFFSET` | `0` | den Avatar so viele Sekunden später als die Sprache zeigen (negativ: früher); ohne Angabe wie im Video, das der Workflow speichert (H3: sein `audio_offset_frames`) |
+| `AVATAR_FADE` | `0.4` | wo ein Stück endet und das nächste beginnt, blendet das eine in so vielen Sekunden in das andere über, in der Pause dort; `0`: harter Schnitt |
+| `AVATAR_KEY` | `auto` | ein Foto mit transparentem Hintergrund wird vor einem Greenscreen animiert (blau, wenn die Person Grün zeigt), der wieder herausgerechnet wird: `auto`, `green`, `blue`, `off` (das Foto, wie es ist) |
 | `COMFY_RELEASE` | `1` | Modelle von ComfyUI danach entladen; `0` lässt sie geladen |
 | `DEBUG` / `STOP_AFTER` | `0` / – | Debug-Bilder / nach `extract`, `map` oder `tts` anhalten |
 
@@ -302,11 +305,21 @@ AVATAR=portrait.png AVATAR_H=360 AVATAR_POS=bl FPS=25 ./digilector.sh vorlesung.
 
 Nach der Sprachausgabe schickt digilector Foto und Tonspur in Stücken an ComfyUI – eines pro Folie,
 Folien über zwei Minuten (`AVATAR_CHUNK`, MiniMax H3: 14 s) werden in einer Pause geteilt – und setzt
-die Clips bildgenau zusammen, sodass Lippen und Stimme im ganzen Video synchron bleiben. Jedes Stück
+die Clips bildgenau zusammen, sodass Lippen und Stimme im ganzen Video synchron bleiben. Wo ein Stück
+endet und das nächste beginnt, blendet das eine in der Pause dort in das andere über (`AVATAR_FADE`,
+0,4 s): Der Kopf bewegt sich weiter, als wäre er in einem Stück aufgenommen. Jedes Stück
 landet im Cache: Nach einer Änderung werden nur die Stücke der geänderten Folien neu animiert, und
 andere Einstellungen (Stil, Untertitel, Ecke, Größe) brauchen ComfyUI gar nicht. In der
 [Weboberfläche](#weboberfläche) wählst du das Foto neben dem Foliensatz aus oder ergänzt es bei einem
 fertigen Auftrag mit „Avatar hinzufügen“.
+
+**Ohne Hintergrund:** Mit einem PNG mit transparentem Hintergrund – die Person freigestellt, Kopf und
+Schultern – erscheint der sprechende Kopf direkt auf den Folien. ComfyUI bekommt das Foto vor einem
+Greenscreen (blau, wenn die Person Grün zeigt, etwa einen grünen Pullover), und digilector rechnet ihn
+aus den animierten Clips wieder heraus, samt weicher Kanten und farbigem Schimmer auf Haar und Haut; der
+Kopf steht dann auf dem unteren Rand des Videos. Schneide die Person unten am Bildrand ab, dann ist
+diese Kante die des Videos. `AVATAR_KEY=green` oder `blue` wählt die Farbe, `off` schickt das Foto,
+wie es ist. Ein JPG oder ein PNG ohne Transparenz behält wie bisher seinen Hintergrund als Rechteck.
 
 Zwei Workflows liegen bei, `AVATAR_WORKFLOW` wählt (in der Weboberfläche: „Avatar-Modell“):
 
@@ -387,7 +400,8 @@ Ton (Dialoge in 11 Sprachen, darunter Deutsch). ComfyUIs eigene H3-Nodes nehmen 
 Vorgabe, deshalb nutzt der Workflow `comfyui/avatar_h3.json` das Node-Paket
 [comfyui-h3-audio-drive-auto](https://github.com/lebao-arch/comfyui-h3-audio-drive-auto) (MIT): Es
 setzt die Sprache fest in die Tonspur von H3, sodass der Mund mit ihr zusammen entsteht, und macht
-den Clip so lang wie die Sprache. Das Foto ist das erste Bild. H3 ist auf Clips von 5 bis 15 s mit
+den Clip so lang wie die Sprache. Das Foto ist das erste und das letzte Bild jedes Clips: Jedes Stück
+endet in der Haltung des Fotos, mit der das nächste beginnt. H3 ist auf Clips von 5 bis 15 s mit
 24 fps trainiert: digilector teilt die Tonspur in Stücke bis 14 s (`AVATAR_CHUNK`, höchstens 15) und
 lässt H3 ein kürzeres Stück mit Stille nach der Sprache bis 5,2 s animieren; der Clip wird wieder
 gekürzt.
@@ -438,9 +452,11 @@ Vorlesung von 30 Minuten ergibt rund 130 Stücke – probiere zuerst einen kurze
   den Nodes „Photo cropped to the canvas“, „H3 Audio Drive Auto“ und „MiniMax H3 Image to Video“ auf
   dieselben größeren Werte setzen (Vielfache von 32, höchstens 768 × 1344) – das kostet Zeit und VRAM.
 - H3 erzeugt 24 Bilder pro Sekunde: `FPS=24` übernimmt sie 1:1 (auch in der Weboberfläche).
-- H3 bewegt den Mund etwas vor der Stimme; der Autor des Node-Pakets hat 4 bis 10 Bilder gemessen.
-  digilector zeigt den Avatar deshalb 0,25 s später (`AVATAR_OFFSET`). Liegen Lippen und Stimme noch
-  auseinander, in Schritten von 0,05 s ändern: Die Stücke kommen aus dem Cache.
+- digilector zeigt Bild und Stimme wie im Video, das der Workflow in ComfyUI speichert. Verschiebst
+  du dort die Stimme mit `audio_offset_frames` in „H3 Audio Drive Auto“ (Bilder bei 24 fps, positiv:
+  die Stimme später), zeigt digilector den Avatar entsprechend früher. Liegen Lippen und Stimme im
+  fertigen Video auseinander, `AVATAR_OFFSET` in Schritten von 0,05 s setzen (positiv: der Avatar
+  später): Die Stücke kommen aus dem Cache.
 - Der Prompt in „MiniMax H3 Image to Video“ beschreibt einen ruhigen Vortrag in die Kamera; ändert H3
   Person, Kleidung oder Stimmung, beschreibe sie dort (auf Englisch).
 
@@ -473,8 +489,13 @@ Einleitung) verschwindet nach seinem Ende.
 - LibreOffice rendert nah an PowerPoint, aber nicht identisch – Carlito/Caladea retten
   Calibri/Cambria-Layouts, `--pdf` liefert das exakte Aussehen.
 - `TTS_EXPAND` schreibt gängige deutsche Abkürzungen („z. B.“) vor der Synthese aus; mit `0` abschalten.
-- Der Foto-Avatar beginnt jedes Stück wieder beim Foto; wo ein Stück endet – beim Folienwechsel, mit
-  MiniMax H3 auch innerhalb einer Folie nach spätestens 15 s –, kann der Kopf daher leicht springen.
+- Der Foto-Avatar beginnt jedes Stück wieder beim Foto. digilector schneidet in Pausen und blendet
+  die Stücke dort ineinander über, und mit MiniMax H3 endet jedes Stück in der Haltung des Fotos; hat
+  sich der Kopf am Ende eines LongCat-Stücks weit davon entfernt, zeigt die Überblendung kurz beide
+  Haltungen.
+- Damit ein transparentes Foto wieder freigestellt werden kann, braucht der animierte Clip einen
+  einfarbigen Hintergrund: Ändert das Modell ihn (Licht, Schatten), warnt digilector, und Teile davon
+  können sichtbar bleiben.
 
 ## Fehlersuche
 

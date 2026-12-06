@@ -3,7 +3,8 @@
 # (tests/fake_speech_server.py) and a fake ComfyUI (tests/fake_comfy_server.py), which fills the lower
 # half of the photo with another color for every prompt. Pieces, uploads, the order of the VRAM
 # releases, the position of every piece in the video, the cache, a clip shorter than its speech, the
-# checks of the workflow, ComfyUI errors, a cancel, the MiniMax H3 workflow and AVATAR_OFFSET.
+# checks of the workflow, ComfyUI errors, a cancel, the MiniMax H3 workflow, AVATAR_OFFSET, the pieces
+# fading into each other (AVATAR_FADE) and a photo with a transparent background keyed out (AVATAR_KEY).
 #   tests/avatar_test.sh [output_dir]
 # Ports: SPEECH_PORT (18290), COMFY_PORT (18288), COMFY_PORT2 (18289, started by digilector itself),
 # FREE_PORT (18299, must stay unused).
@@ -65,7 +66,7 @@ That covers the basics for today.
 [[Charging]] When charging, the lithium ions move from the cathode to the anode.
 [[-]] That covers the basics for today.
 EOF
-for k in 1 2 3 4 5 6 7 8 9; do
+for k in 1 2 3 4 5 6 7 8 9 10; do
   ffmpeg -v error -y -f lavfi -i "testsrc2=size=400x500" -vf "hue=h=$((k * 50))" -frames:v 1 "photo$k.png" || exit 1
 done
 ffmpeg -v error -y -f lavfi -i testsrc=size=320x320:rate=25:duration=3 -pix_fmt yuv420p Kopf.mp4 || exit 1
@@ -137,9 +138,10 @@ import sys
 v, a = map(float, sys.argv[1:])
 print(abs(v - a) <= 0.05)' "$(dur v)" "$(dur a)" 2>&1
 }
-# colors: True if the avatar in demo.mp4 shows the color of its piece at the start, middle and end of
-# every piece (the fake ComfyUI logs the color of each audio file; the avatar is 240x320, 30 px from
-# the bottom right corner, its lower half is the color)
+# colors: True if the avatar in demo.mp4 shows the color of its piece 0.3 s after the start, in the
+# middle and 0.3 s before the end of every piece (outside the fades at the cuts; the fake ComfyUI logs
+# the color of each audio file; the avatar is 240x320, 30 px from the bottom right corner, its lower
+# half is the color)
 colors() {
   python3 - "$LOG" <<'EOF'
 import json, subprocess, sys
@@ -150,7 +152,7 @@ rgb = {'FF0000': (255, 0, 0), '00FF00': (0, 255, 0), '0000FF': (0, 0, 255), 'FFF
 rows = [r.split('\t') for r in open('demo_digilector/avatar.tsv', encoding='utf-8').read().splitlines()[1:]]
 bad = []
 for piece, slide, t0, t1, key in rows:
-    for t in (float(t0) + 0.1, (float(t0) + float(t1)) / 2, float(t1) - 0.1):
+    for t in (float(t0) + 0.3, (float(t0) + float(t1)) / 2, float(t1) - 0.3):
         raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{t:.3f}', '-i', 'demo.mp4', '-frames:v', '1', '-vf',
                               'crop=100:60:1080:600', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
                              capture_output=True).stdout
@@ -158,6 +160,109 @@ for piece, slide, t0, t1, key in rows:
         seen = min(rgb, key=lambda k: sum((a - b) ** 2 for a, b in zip(rgb[k], mean)))
         if seen != col.get(key + '.wav'):
             bad.append(f'piece {piece} at {t:.2f} s: {seen}, expected {col.get(key + ".wav")}')
+print(not bad and len(rows) > 0 or bad)
+EOF
+}
+# cuts MODE [SHIFT]: the avatar of demo.mp4 frame by frame around every cut between two pieces of
+# different colors, from 8 frames before the cut (moved by SHIFT frames) to 7 after it, each frame A (the
+# color of the earlier piece), B (the later one), m (on the way from A to B) or x (anything else).
+# MODE fade: True if at every cut A turns into B over two frames or more; hard: True if at every cut
+# A ends with the frame before the cut and B begins with it.
+cuts() {
+  python3 - "$LOG" "$1" "${2:-0}" <<'EOF'
+import json, re, subprocess, sys
+log, mode, shift = sys.argv[1], sys.argv[2], int(sys.argv[3])
+col = {x['payload']['audio']: x['payload']['color'] for x in map(json.loads, open(log, encoding='utf-8'))
+       if x['method'] == 'EXEC'}
+rgb = {'FF0000': (255, 0, 0), '00FF00': (0, 255, 0), '0000FF': (0, 0, 255), 'FFFF00': (255, 255, 0),
+       'FF00FF': (255, 0, 255), '00FFFF': (0, 255, 255)}
+rows = [r.split('\t') for r in open('demo_digilector/avatar.tsv', encoding='utf-8').read().splitlines()[1:]]
+raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', 'demo.mp4', '-vf', 'crop=100:60:1080:600', '-f', 'rawvideo',
+                      '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
+n = 100 * 60 * 3
+px = [[sum(raw[k + i:k + n:3]) / (n // 3) for i in range(3)] for k in range(0, len(raw) - n + 1, n)]
+
+
+def which(p, a, b):
+    d, ab = [u - v for u, v in zip(p, a)], [u - v for u, v in zip(b, a)]
+    t = min(1.0, max(0.0, sum(u * v for u, v in zip(d, ab)) / sum(v * v for v in ab)))
+    if sum(u * u for u in d) < 25 ** 2:
+        return 'A'
+    if sum((u - v) ** 2 for u, v in zip(p, b)) < 25 ** 2:
+        return 'B'
+    return 'm' if sum((u - t * v) ** 2 for u, v in zip(d, ab)) < 25 ** 2 else 'x'
+
+
+seqs = []
+for r0, r1 in zip(rows, rows[1:]):
+    a, b = rgb.get(col.get(r0[4] + '.wav')), rgb.get(col.get(r1[4] + '.wav'))
+    if a and b and a != b:
+        s = round(float(r1[2]) * 25) + shift
+        seqs.append((s, ''.join(which(px[f], a, b) if 0 <= f < len(px) else '-' for f in range(s - 8, s + 8))))
+want = {'fade': 'A+m{2,}B+', 'hard': 'A' * 8 + 'B' * 8}[mode]
+bad = [f'frame {s}: {q}' for s, q in seqs if not re.fullmatch(want, q)]
+print(not bad and len(seqs) > 0 or bad or 'no cut between two colors')
+EOF
+}
+# keyed FACE SCREEN: True if demo.mp4 shows the cut-out photo (cutout*.png: a face of color FACE, as
+# R,G,B, on a transparent background) keyed out: ComfyUI got it in front of the color of SCREEN (green or
+# blue), and in the middle of every piece the video shows the slide where the photo was transparent (as
+# in the slide clips, which have no avatar), the face, and the color of the piece in the lower half down
+# to the bottom edge of the video (the slide for a piece of the color of the screen)
+keyed() {
+  python3 - "$LOG" "$1" "$2" <<'EOF'
+import json, subprocess, sys
+from PIL import Image
+log, face, screen = sys.argv[1], tuple(int(v) for v in sys.argv[2].split(',')), sys.argv[3]
+runs = [x['payload'] for x in map(json.loads, open(log, encoding='utf-8')) if x['method'] == 'EXEC']
+col, img = {x['audio']: x['color'] for x in runs}, {x['audio']: x['image'] for x in runs}
+rgb = {'FF0000': (255, 0, 0), '00FF00': (0, 255, 0), '0000FF': (0, 0, 255), 'FFFF00': (255, 255, 0),
+       'FF00FF': (255, 0, 255), '00FFFF': (0, 255, 255)}
+key = {'green': '00FF00', 'blue': '0000FF'}[screen]
+rows = [r.split('\t') for r in open('demo_digilector/avatar.tsv', encoding='utf-8').read().splitlines()[1:]]
+bad = []
+with Image.open('fake_comfy/input/digilector/' + img[rows[0][4] + '.wav']) as up:
+    seen = (up.mode, up.getpixel((5, 5)), up.getpixel((200, 140)))
+if seen != ('RGB', rgb[key], face):
+    bad.append(f'photo for ComfyUI: {seen}')
+
+
+def mean(fr, x, y, w, h):
+    s = [0, 0, 0]
+    for j in range(y, y + h):
+        row = fr[(j * 1280 + x) * 3:(j * 1280 + x + w) * 3]
+        for i in range(3):
+            s[i] += sum(row[i::3])
+    return [round(v / (w * h)) for v in s]
+
+
+def far(p, q, tol):
+    return max(abs(u - v) for u, v in zip(p, q)) > tol
+
+
+def frame(t, *src):
+    return subprocess.run(['ffmpeg', '-v', 'error', *src[:-1], '-ss', f'{t:.3f}', '-i', src[-1], '-frames:v', '1',
+                           '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
+
+
+for piece, slide, t0, t1, k in rows:
+    t = (float(t0) + float(t1)) / 2
+    fr, ref = frame(t, 'demo.mp4'), frame(t, '-f', 'concat', '-safe', '0', 'demo_digilector/clips.txt')
+    if len(fr) != 1280 * 720 * 3 or len(ref) != len(fr):
+        bad.append(f'piece {piece}: no frame at {t:.2f} s')
+        continue
+    # the avatar (240x320) stands on the bottom edge, 30 px from the right: x 1010, y 400; the face at
+    # 62..178 x 19..160 of it, the color of the piece from y 160 of it (560 in the video) down
+    hole, behind = mean(fr, 1015, 405, 30, 30), mean(ref, 1015, 405, 30, 30)
+    if far(hole, behind, 12):
+        bad.append(f'piece {piece}: {hole} where the photo is transparent, the slide {behind}')
+    if far(mean(fr, 1120, 480, 20, 20), face, 20):
+        bad.append(f'piece {piece}: face {mean(fr, 1120, 480, 20, 20)}')
+    low, behind, c = mean(fr, 1080, 700, 100, 20), mean(ref, 1080, 700, 100, 20), col.get(k + '.wav')
+    if c == key and far(low, behind, 12):
+        bad.append(f'piece {piece} ({c}, keyed out): {low} at the bottom edge, the slide {behind}')
+    if c != key and far(low, rgb.get(c, (-99, -99, -99)), 25):
+        bad.append(f'piece {piece}: {low} at the bottom edge, its color {c}')
 print(not bad and len(rows) > 0 or bad)
 EOF
 }
@@ -189,6 +294,8 @@ expect "1 ComfyUI frees its VRAM once, after the last piece" True \
 has "1 logged" "ComfyUI models unloaded" run1.log
 expect "1 audio and video equally long" True "$(same_length)"
 expect "1 every piece at its place in the video" True "$(colors)"
+expect "1 at every cut the one piece fades into the next" True "$(cuts fade)"
+hasnt "1 an opaque photo is not keyed out" "keyed out" run1.log
 expect "1 the avatar named in the AI note of the MP4" "AI-generated narration, avatar and highlighting (digilector)" \
   "$(comment)"
 hasnt "1 no warning" "WARNING" run1.log
@@ -320,7 +427,7 @@ expect "12 ComfyUI not asked" 0 "$(q 'len(comfy)')"
 expect "12 audio and video equally long" True "$(same_length)"
 expect "12 AI note of the MP4 without the avatar" "AI-generated narration and highlighting (digilector)" "$(comment)"
 
-echo "== 13 MiniMax H3 (AVATAR_WORKFLOW=h3): pieces of at most 15 s, license note"
+echo "== 13 MiniMax H3 (AVATAR_WORKFLOW=h3): pieces of at most 15 s, license note, no offset"
 WF3="$ROOT/comfyui/avatar_h3.json"
 cp notes.txt notes_short.txt
 cat > notes.txt <<'EOF'
@@ -341,6 +448,17 @@ dl run18 AVATAR=photo7.png AVATAR_WORKFLOW=h3 AVATAR_CHUNK=
 expect "13 digilector run" 0 "$RC"
 has "13 the workflow named in the log" "avatar: avatar_h3.json (MiniMax H3)" run18.log
 has "13 license note" "NOTE: MiniMax H3 is under the MiniMax H3 Community License, which excludes the EU" run18.log
+hasnt "13 picture and sound as in the video of the workflow: no offset" "than the speech" run18.log
+expect "13 the photo is the first and the last frame of every piece: the pieces meet in its pose" True \
+  "$(python3 - "$WF3" <<'EOF'
+import json, sys
+wf = json.load(open(sys.argv[1]))
+v = next(n for n in wf.values() if n['class_type'] == 'MiniMaxH3ImageToVideo')['inputs']
+src = wf[v['first_frame'][0]]
+print(v['first_frame'] == v.get('last_frame') and src['class_type'] == 'ImageScale'
+      and wf[src['inputs']['image'][0]]['_meta']['title'] == 'digilector image')
+EOF
+)"
 expect "13 the workflow of comfyui/avatar_h3.json" True \
   "$(q 'len(prompts) == len(rows) > 0 and all(x["payload"]["classes"] == sorted(
         n["class_type"] for n in json.load(open("'"$WF3"'")).values()) for x in prompts)')"
@@ -361,6 +479,19 @@ expect "13 node pack missing: aborts" 1 "$((RC != 0))"
 has "13 the missing pack named" "ComfyUI lacks the node pack comfyui-h3-audio-drive-auto (git clone into ComfyUI/custom_nodes" run20.log
 dl run21 AVATAR=photo8.png AVATAR_WORKFLOW=nope
 has "13 unknown name" "unknown avatar workflow 'nope' (AVATAR_WORKFLOW): h3, longcat (comfyui/avatar_<name>.json)" run21.log
+python3 - "$WF3" <<'EOF'
+import json, sys
+wf = json.load(open(sys.argv[1]))
+for n in wf.values():
+    if n['class_type'] == 'H3AudioDriveAuto':
+        n['inputs']['audio_offset_frames'] = 6
+json.dump(wf, open('h3_sound_later.json', 'w'))
+EOF
+dl run21b AVATAR=photo8.png AVATAR_WORKFLOW="$OUT/h3_sound_later.json" STOP_AFTER=extract
+has "13 audio_offset_frames=6: the avatar 6 frames at 24 fps earlier, as in the video of the workflow" \
+  "the avatar 0.25 s earlier than the speech" run21b.log
+dl run21c AVATAR=photo8.png AVATAR_WORKFLOW="$OUT/h3_sound_later.json" AVATAR_OFFSET=0 STOP_AFTER=extract
+hasnt "13 AVATAR_OFFSET=0 overrides it" "than the speech" run21c.log
 cp notes_short.txt notes.txt
 
 echo "== 14 AVATAR_OFFSET: the avatar later or earlier than the speech"
@@ -385,6 +516,51 @@ expect "14 0.5 s earlier: further into the fade at 0.4 s" True "$([ "$(luma)" -g
 expect "14 audio and video equally long" True "$(same_length)"
 dl run25 AVATAR=photo9.png AVATAR_OFFSET=soon COMFY_URL="http://127.0.0.1:$NP"
 has "14 not a number" "AVATAR_OFFSET must be a number of seconds, not 'soon'" run25.log
+
+echo "== 15 AVATAR_FADE: the pieces fade into each other in the pauses, or hard cuts"
+dl run26 AVATAR=photo10.png
+expect "15 digilector run" 0 "$RC"
+expect "15 at every cut the one piece fades into the next" True "$(cuts fade)"
+dl run27 AVATAR=photo10.png AVATAR_FADE=0 COMFY_URL="http://127.0.0.1:$NP"
+expect "15 AVATAR_FADE=0: from the cache, hard cuts" "0 True" "$(q 'len(c)') $(cuts hard)"
+expect "15 every piece at its place" True "$(colors)"
+dl run28 AVATAR=photo10.png AVATAR_OFFSET=0.5 COMFY_URL="http://127.0.0.1:$NP"
+expect "15 0.5 s later: the earlier piece goes on until the later one fades in, 0.5 s after the cut" True \
+  "$(cuts fade 12)"
+expect "15 audio and video equally long" True "$(same_length)"
+dl run29 AVATAR=photo10.png AVATAR_FADE=soon COMFY_URL="http://127.0.0.1:$NP"
+has "15 not a number" "AVATAR_FADE must be a number of seconds, not 'soon'" run29.log
+
+echo "== 16 a photo with a transparent background: the head without a background on the slides"
+python3 - <<'EOF'
+from PIL import Image, ImageDraw
+for name, face in (('cutout.png', (190, 140, 110)), ('cutout_green.png', (60, 170, 70))):
+    im = Image.new('RGBA', (400, 500), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse((110, 30, 290, 250), fill=face + (255,))
+    d.rectangle((60, 260, 340, 499), fill=(110, 110, 110, 255))
+    im.save(name)
+EOF
+dl run30 AVATAR=cutout.png
+expect "16 digilector run" 0 "$RC"
+has "16 animated in front of a green screen" \
+  "transparent background: animated in front of a green screen, keyed out again" run30.log
+has "16 the green keyed out again" "avatar background keyed out: green screen, drawn as #" run30.log
+expect "16 the face on the slides, on the bottom edge, the green keyed out" True "$(keyed 190,140,110 green)"
+hasnt "16 no warning" "WARNING" run30.log
+dl run31 AVATAR=cutout.png COMFY_URL="http://127.0.0.1:$NP"
+expect "16 from the cache: no request, keyed out again" "0 True" "$(q 'len(c)') $(keyed 190,140,110 green)"
+dl run32 AVATAR=cutout_green.png
+expect "16 digilector run with a greenish face" 0 "$RC"
+has "16 a greenish face: in front of a blue screen" "transparent background: animated in front of a blue screen" run32.log
+expect "16 the face on the slides, the blue keyed out" True "$(keyed 60,170,70 blue)"
+dl run33 AVATAR=cutout.png AVATAR_KEY=off
+expect "16 AVATAR_KEY=off: ComfyUI gets the photo as it is" True \
+  "$(q 'open("cutout.png", "rb").read() == open("fake_comfy/input/digilector/"
+        + uploads[0]["payload"]["name"], "rb").read()')"
+hasnt "16 AVATAR_KEY=off: nothing keyed out" "keyed out" run33.log
+dl run34 AVATAR=cutout.png AVATAR_KEY=pink
+has "16 unknown value" "AVATAR_KEY must be auto, green, blue or off, not 'pink'" run34.log
 
 if [ "$FAILED" -gt 0 ]; then
   echo "$FAILED checks failed, logs in $OUT"

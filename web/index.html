@@ -111,7 +111,7 @@ dialog .row button.primary{background:var(--slab);color:var(--on-slab);border-co
         <input id="file" type="file" multiple accept=".pptx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.mp4,.mov,.m4v,.webm,.mkv">
         <label id="pick" for="file">Präsentation wählen</label>
         <span>oder hierher ziehen</span>
-        <span class="small">PPTX mit Sprechernotizen, dazu wahlweise der PDF-Export aus PowerPoint, ein Sprechertext (.txt) und als Avatar ein Porträtfoto, das mitspricht, oder ein Video</span>
+        <span class="small">PPTX mit Sprechernotizen, dazu wahlweise der PDF-Export aus PowerPoint, ein Sprechertext (.txt) und als Avatar ein Porträtfoto, das mitspricht (als PNG mit transparentem Hintergrund erscheint der Kopf ohne Hintergrund direkt auf den Folien), oder ein Video</span>
         <ul id="chosen" aria-label="Gewählte Dateien" hidden></ul>
       </div>
       <div id="opts">
@@ -335,7 +335,7 @@ function buildActions(e,j){
   if(ACTIVE.has(j.status))return;
   if(j.status==='failed'||j.status==='cancelled')a.append(button('Fortsetzen',()=>call(`/api/jobs/${j.id}/rerun`),'Noch einmal starten, schon Fertiges kommt aus dem Cache'));
   a.append(button(j.avatar?'Avatar ersetzen':'Avatar hinzufügen',()=>e.avatarPick.click(),
-    'Ein Porträtfoto (PNG, JPG, WEBP), das ComfyUI mit der Tonspur sprechen lässt, oder ein fertiges Talking-Head-Video. Sprachausgabe und Zuordnung kommen aus dem Cache.'));
+    'Ein Porträtfoto (PNG, JPG, WEBP), das ComfyUI mit der Tonspur sprechen lässt – als PNG mit transparentem Hintergrund erscheint der Kopf ohne Hintergrund direkt auf den Folien –, oder ein fertiges Talking-Head-Video. Sprachausgabe und Zuordnung kommen aus dem Cache.'));
   if(j.avatar&&isPhoto(j.avatar)&&C.models.length>1)a.append(button('Avatar-Modell wechseln',async()=>{
     const m=await askModel(j.avatar,(j.params||{}).AVATAR_MODEL);if(m)await call(`/api/jobs/${j.id}/rerun`,'POST',{model:m})},
     'Dasselbe Foto mit einem anderen Modell animieren; Sprachausgabe und Zuordnung kommen aus dem Cache'));

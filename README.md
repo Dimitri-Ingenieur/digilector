@@ -45,7 +45,8 @@ your own machine and only talks to services on localhost or your LAN.
 - **Optional avatar:** a portrait photo talks along in a corner – animated locally in ComfyUI with
   [LongCat-Video-Avatar](https://huggingface.co/meituan-longcat/LongCat-Video-Avatar-1.6) or
   [MiniMax H3](https://github.com/MiniMax-AI/MiniMax-H3) (mind its license), slide by slide and
-  cached – or a ready talking-head video is overlaid.
+  cached, with smooth transitions; cut out (a PNG with a transparent background), the head appears
+  right on the slides – or a ready talking-head video is overlaid.
 - **Web interface:** upload the deck in the browser (also on a phone), choose voice and highlight,
   follow the progress, download the MP4.
 - **Marked as AI-generated:** every video carries a metadata note; `AI_LABEL` adds a visible one.
@@ -252,12 +253,14 @@ All options are environment variables (full list in the header of `digilector.py
 | `SUBS` | `soft` | `soft` (MP4 track), `burn`, `off` |
 | `W` `H` `FPS` | `1920` `1080` `30` | video format |
 | `VENC` | `auto` | `h264_nvenc` if available, else `libx264` |
-| `AVATAR` | – | portrait photo (`.png` `.jpg` `.webp`) that ComfyUI animates, or a talking-head video |
+| `AVATAR` | – | portrait photo (`.png` `.jpg` `.webp`) that ComfyUI animates – a PNG with a transparent background appears without a background – or a talking-head video |
 | `AVATAR_H` / `AVATAR_POS` | `320` / `br` | height of the avatar in pixels / corner `tl` `tr` `bl` `br` |
 | `COMFY_URL` / `COMFY_SERVER` | `http://127.0.0.1:8188` / – | ComfyUI / start command if digilector should run it (in `COMFY_SERVER_CWD`) |
 | `AVATAR_WORKFLOW` | `longcat` | `longcat` (LongCat-Video-Avatar) or `h3` (MiniMax H3, mind its license) – the workflows in `comfyui/` – or the path of your own ComfyUI workflow in API format |
 | `AVATAR_CHUNK` | `120`, H3: `14` | longest piece of speech per ComfyUI job in seconds; one piece per slide, longer slides are cut in a pause; at most 15 with H3 |
-| `AVATAR_OFFSET` | `0`, H3: `0.25` | show the avatar this many seconds later than the speech (negative: earlier), for a mouth that moves ahead of the voice |
+| `AVATAR_OFFSET` | `0` | show the avatar this many seconds later than the speech (negative: earlier); default: as in the video the workflow saves (H3: its `audio_offset_frames`) |
+| `AVATAR_FADE` | `0.4` | where one piece ends and the next begins, the one fades into the other within this many seconds, in the pause there; `0`: hard cut |
+| `AVATAR_KEY` | `auto` | a photo with a transparent background is animated in front of a green screen (blue if the person shows green) that is keyed out again: `auto`, `green`, `blue`, `off` (the photo as it is) |
 | `COMFY_RELEASE` | `1` | unload ComfyUI's models afterwards; `0` keeps them loaded |
 | `DEBUG` / `STOP_AFTER` | `0` / – | debug images / stop after `extract`, `map` or `tts` |
 
@@ -291,10 +294,21 @@ AVATAR=portrait.png AVATAR_H=360 AVATAR_POS=bl FPS=25 ./digilector.sh lecture.pp
 
 After the speech, digilector sends the photo and the narration to ComfyUI in pieces – one per slide,
 slides longer than two minutes (`AVATAR_CHUNK`, MiniMax H3: 14 s) are cut in a pause – and joins the
-clips frame by frame, so lips and voice stay in sync over the whole video. Every piece is cached:
+clips frame by frame, so lips and voice stay in sync over the whole video. Where one piece ends and
+the next begins, the one fades into the other in the pause there (`AVATAR_FADE`, 0.4 s), so the head
+moves on as if it had been recorded in one take. Every piece is cached:
 after a change only the pieces of the changed slides are animated again, and other settings (style,
 subtitles, corner, size) need no ComfyUI at all. In the [web interface](#web-interface) the photo is
 chosen next to the deck, or added to a finished job with "Avatar hinzufügen".
+
+**Without a background:** a PNG with a transparent background – the person cut out, head and
+shoulders – makes the talking head appear right on the slides. ComfyUI gets the photo in front of a
+green screen (blue if the person shows green, e.g. a green pullover), and digilector keys the screen
+out of the animated clips again, the soft edges and the tint of the screen on hair and skin included; the
+head then stands on the bottom edge of the video. Cut the person off at the bottom of the photo, so
+that the cut edge is the one of the video. `AVATAR_KEY=green` or `blue` chooses the screen, `off`
+sends the photo as it is. A JPG, or a PNG without transparency, keeps its background: a rectangle in
+the corner, as before.
 
 Two workflows come with digilector, `AVATAR_WORKFLOW` chooses (in the web interface: "Avatar-Modell"):
 
@@ -372,7 +386,8 @@ short deck first.
 guide, so the workflow `comfyui/avatar_h3.json` uses the node pack
 [comfyui-h3-audio-drive-auto](https://github.com/lebao-arch/comfyui-h3-audio-drive-auto) (MIT): it
 locks the narration into H3's sound track, so that the mouth is generated along with it, and makes the
-clip as long as the speech. The photo is the first frame. H3 is trained on clips of 5 to 15 s at
+clip as long as the speech. The photo is the first and the last frame of every clip, so that every
+piece ends in the pose of the photo, where the next one begins. H3 is trained on clips of 5 to 15 s at
 24 fps: digilector cuts the narration into pieces of up to 14 s (`AVATAR_CHUNK`, at most 15) and lets
 H3 animate a shorter piece with silence after its speech up to 5.2 s; the clip is cut again.
 
@@ -422,9 +437,11 @@ H3 animate a shorter piece with silence after its speech up to 5.2 s; the clip i
   to the same larger values in the nodes "Photo cropped to the canvas", "H3 Audio Drive Auto" and
   "MiniMax H3 Image to Video" (multiples of 32, at most 768 × 1344) – that costs time and VRAM.
 - H3 makes 24 frames per second: `FPS=24` takes them over 1:1 (also in the web interface).
-- H3 moves the mouth a little ahead of the voice; the author of the node pack measured 4 to 10
-  frames. digilector therefore shows the avatar 0.25 s later (`AVATAR_OFFSET`). If lips and voice
-  are still apart, change it in steps of 0.05 s: the pieces come from the cache.
+- digilector shows picture and voice as in the video the workflow saves in ComfyUI. If you move the
+  voice there with `audio_offset_frames` in "H3 Audio Drive Auto" (frames at 24 fps, positive: the
+  voice later), digilector shows the avatar that much earlier. If lips and voice are apart in the
+  finished video, set `AVATAR_OFFSET` in steps of 0.05 s (positive: the avatar later): the pieces
+  come from the cache.
 - The prompt in "MiniMax H3 Image to Video" describes a calm lecture to the camera; describe the
   person, the clothes or the mood there (in English) if H3 changes them.
 
@@ -457,8 +474,11 @@ disappears when it ends.
   Calibri/Cambria layouts, `--pdf` gives the exact look.
 - `TTS_EXPAND` expands common German abbreviations ("z. B.") before synthesis; set it to `0` if
   that is not wanted.
-- The photo avatar starts every piece from the photo again, so where a piece ends – at a slide
-  change, with MiniMax H3 also within a slide after at most 15 s – the head can jump slightly.
+- The photo avatar starts every piece from the photo again. digilector cuts in pauses and fades the
+  pieces into each other there, and with MiniMax H3 every piece ends in the pose of the photo; a head
+  that has moved far from the photo by the end of a LongCat piece shows both poses during the fade.
+- Keying a transparent photo out again needs a background of one color in the animated clip: if the
+  model changes it (light, shadows), digilector warns and parts of it may stay visible.
 
 ## Troubleshooting
 

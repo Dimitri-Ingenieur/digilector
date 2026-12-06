@@ -76,13 +76,14 @@
     "inputs": {
       "clip": ["2", 0],
       "vae": ["3", 0],
-      "prompt": "Realistic live-action video, static medium close-up shot. The person from the first frame faces the camera and gives a lecture: they speak calmly and clearly, with natural lip movements that match the speech, slight head movements, occasional blinking and a friendly expression. The camera does not move, the lighting and the background stay unchanged. Audio: only the voice of this person, no music, no background noise.",
+      "prompt": "Realistic live-action video, static medium close-up shot. The person from the first frame faces the camera and gives a lecture: they speak calmly and clearly, with natural lip movements that match the speech, slight head movements, occasional blinking and a friendly expression. At the end they are back in the pose of the first frame. The camera does not move, the lighting and the background stay unchanged. Audio: only the voice of this person, no music, no background noise.",
       "width": 480,
       "height": 864,
       "length": ["8", 2],
-      "first_frame": ["6", 0]
+      "first_frame": ["6", 0],
+      "last_frame": ["6", 0]
     },
-    "_meta": {"title": "MiniMax H3 Image to Video (first frame = photo)"}
+    "_meta": {"title": "MiniMax H3 Image to Video (first and last frame = photo)"}
   },
   "10": {
     "class_type": "KSamplerSelect",

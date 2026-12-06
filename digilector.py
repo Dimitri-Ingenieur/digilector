@@ -56,8 +56,14 @@ Environment variables (default in brackets):
     AVATAR_CHUNK (120, MiniMax H3: 14, at most 15): longest piece of speech per ComfyUI job in seconds,
       one piece per slide, longer slides are cut in a pause (MiniMax H3: a piece shorter than 5.2 s is
       animated with silence after its speech, the clip is cut again)
-    AVATAR_OFFSET (0, MiniMax H3: 0.25): the avatar this many seconds later than the speech (negative:
-      earlier), for a mouth that moves ahead of the speech
+    AVATAR_OFFSET (0): the avatar this many seconds later than the speech (negative: earlier), for a
+      mouth that moves ahead of the speech; default: picture and sound as in the workflow's own video
+      (audio_offset_frames of H3 Audio Drive)
+    AVATAR_FADE (0.4): where one piece ends and the next begins, the one fades into the other within
+      this many seconds, in the pause around the cut (0: hard cut)
+    AVATAR_KEY (auto): a photo with a transparent background is animated in front of a green screen
+      (blue if the person shows green) and keyed out again: the head appears without a background on
+      the slides, at the bottom edge. auto | green | blue | off (keep the photo's own background)
   AI_LABEL: visible note in the video, e.g. "AI-generated voice"  AI_LABEL_SIZE (22)
     AI_LABEL_POS (bl, tl with SUBS=burn): tl | tr | bl | br
   AI_META (AI-generated narration and highlighting (digilector), with a photo avatar: narration,
@@ -66,6 +72,7 @@ Environment variables (default in brackets):
 """
 import argparse
 import base64
+import bisect
 import hashlib
 import http.client
 import io
@@ -1563,12 +1570,16 @@ def workflow_path():
 
 def avatar_profile(wf):
     """What the model of a workflow can do: MiniMax H3 is trained on clips of 124 to 362 frames at 24 fps
-    (5.2 to 15 s) and moves the mouth a little ahead of the speech -> {'name', 'chunk' (s), 'max' (s, 0 =
-    no limit), 'min' (s: a shorter piece is animated with silence after its speech, the clip cut again),
-    'offset' (s)}."""
+    (5.2 to 15 s) -> {'name', 'chunk' (s), 'max' (s, 0 = no limit), 'min' (s: a shorter piece is animated
+    with silence after its speech, the clip cut again), 'offset' (s)}. The offset keeps picture and sound as
+    in the video the workflow saves itself, which is how it looks in ComfyUI: H3 Audio Drive returns the
+    sound audio_offset_frames (at 24 fps) later than the picture, so the avatar comes that much earlier."""
+    lag = next((n['inputs'].get('audio_offset_frames') for n in wf.values()
+                if n['class_type'].startswith('H3AudioDrive')), 0)
+    offset = 0.0 if isinstance(lag, bool) or not isinstance(lag, (int, float)) else 0.0 - lag / 24
     if any(n['class_type'].startswith(('MiniMaxH3', 'H3Audio')) for n in wf.values()):
-        return {'name': 'MiniMax H3', 'chunk': 14.0, 'max': 15.0, 'min': 5.16, 'offset': 0.25}
-    return {'name': '', 'chunk': 120.0, 'max': 0.0, 'min': 0.0, 'offset': 0.0}
+        return {'name': 'MiniMax H3', 'chunk': 14.0, 'max': 15.0, 'min': 5.16, 'offset': offset}
+    return {'name': '', 'chunk': 120.0, 'max': 0.0, 'min': 0.0, 'offset': offset}
 
 
 def load_workflow():
@@ -1818,6 +1829,116 @@ def comfy_free():
         pass
 
 
+SCREENS = {'green': (0, 255, 0), 'blue': (0, 0, 255)}     # AVATAR_KEY: the color behind a cut-out photo
+
+
+def avatar_key():
+    k = (E('AVATAR_KEY') or 'auto').strip().lower()
+    if k not in ('auto', 'off', *SCREENS):
+        die(f"AVATAR_KEY must be auto, {', '.join(SCREENS)} or off, not {E('AVATAR_KEY')!r}")
+    return k
+
+
+def dominance(p, c):
+    """How far channel c of an RGB color stands above the other two (green screen: G - max(R, B))."""
+    return p[c] - max(v for i, v in enumerate(p) if i != c)
+
+
+def cutout(photo):
+    """The photo as RGBA if it has a transparent background (a cut-out person), else None."""
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(photo) as im:
+            if not (im.mode in ('RGBA', 'LA', 'PA') or 'transparency' in im.info):
+                return None
+            rgba = ImageOps.exif_transpose(im).convert('RGBA')     # turned like ComfyUI's Load Image does
+    except (OSError, ValueError) as ex:
+        die(f'cannot read the avatar photo {photo}: {ex}')
+    hist = rgba.getchannel('A').histogram()
+    return rgba if sum(hist[:128]) >= 0.02 * sum(hist) else None   # else (almost) all opaque: its own background
+
+
+def on_screen(photo, screen):
+    """A cut-out photo in front of the screen color -> PNG."""
+    from PIL import Image
+    rgba = cutout(photo)
+    flat = Image.new('RGBA', rgba.size, SCREENS[screen] + (255,))
+    flat.alpha_composite(rgba)
+    buf = io.BytesIO()
+    flat.convert('RGB').save(buf, 'PNG')
+    return buf.getvalue()
+
+
+def avatar_photo(photo):
+    """The photo as ComfyUI gets it -> {name, data() (its bytes), pkey (cache key), screen (None, 'green' or 'blue')}.
+    A cut-out photo (transparent background) is put in front of a screen of one color that avatar_keyer keys out
+    of the animated video again: green, or blue if more of the person is greenish than bluish (AVATAR_KEY=auto).
+    Other photos, and every photo with AVATAR_KEY=off, go as they are."""
+    want, pkey = avatar_key(), fhash(photo)
+    rgba = None if want == 'off' else cutout(photo)
+    if rgba is None:
+        return {'name': pkey + photo.suffix.lower(), 'data': photo.read_bytes, 'pkey': pkey, 'screen': None}
+    screen = want
+    if want == 'auto':
+        rgba.thumbnail((128, 128))
+        raw = rgba.tobytes()
+        person = [tuple(raw[i:i + 3]) for i in range(0, len(raw), 4) if raw[i + 3] >= 128]
+
+        def risk(c):                         # share of the person that a screen of channel c would eat into
+            return sum(1 for p in person if dominance(p, c) > 30) / max(1, len(person))
+        screen = 'green' if risk(1) <= max(0.01, risk(2)) else 'blue'
+    pkey = hsh(pkey, 'screen', screen)
+    return {'name': pkey + '.png', 'data': lambda: on_screen(photo, screen), 'pkey': pkey, 'screen': screen}
+
+
+def avatar_keyer(pieces, screen, work):
+    """Key the screen out of the avatar: its color as the model drew it (pixels of the screen's hue in the middle of
+    up to three pieces, the median) and two 3D LUTs for ffmpeg: WORK/key_alpha.cube, the alpha from how strongly the
+    screen's channel dominates a color (fully transparent from 70 % of the screen's dominance, opaque below 12 %),
+    and WORK/key_color.cube, the colors without the screen's share at the soft edges (unmixed) and without the
+    screen's color spilled on the person -> {'alpha', 'color'}, file names in WORK."""
+    c, nominal = (1 if screen == 'green' else 2), SCREENS[screen]
+    px = []
+    for p in pieces[::max(1, len(pieces) // 3)][:3]:
+        dur = run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', p['file']]).strip()
+        at = float(dur) / 2 if re.fullmatch(r'[\d.]+', dur) else 0.0
+        raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{at:.3f}', '-i', str(p['file']), '-frames:v', '1',
+                              '-vf', 'scale=96:-2:flags=area', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                             capture_output=True).stdout
+        px += [tuple(raw[i:i + 3]) for i in range(0, len(raw) - 2, 3)]
+    near = [p for p in px if dominance(p, c) >= 0.45 * dominance(nominal, c)]
+    key = tuple(sorted(p[i] for p in near)[len(near) // 2] for i in range(3)) if near else nominal
+    if len(near) < 0.05 * max(1, len(px)) or dominance(key, c) < 80:
+        log(f'   WARNING: hardly any {screen} left behind the animated avatar (did the model change the background?): '
+            'parts of it may stay visible')
+        key = nominal
+    dk = dominance(key, c)
+    lo, hi, n = 0.12 * dk, 0.7 * dk, 33
+    alpha, color = [f'LUT_3D_SIZE {n}\n'], [f'LUT_3D_SIZE {n}\n']
+
+    def despill(f):
+        f = list(f)
+        f[c] = min(f[c], max(v for i, v in enumerate(f) if i != c))
+        return f
+    for b in range(n):                       # .cube: red changes fastest
+        for g in range(n):
+            for r in range(n):
+                p = (r * 255 / (n - 1), g * 255 / (n - 1), b * 255 / (n - 1))
+                u = min(1.0, max(0.0, (dominance(p, c) - lo) / (hi - lo)))
+                a = 1 - u * u * (3 - 2 * u)
+                f = despill(p)
+                if a > 0:                    # an edge pixel is a * person + (1 - a) * screen: take the screen out
+                    m = [min(255.0, max(0.0, (p[i] - (1 - a) * key[i]) / a)) for i in range(3)]
+                    w = min(1.0, a / 0.3)    # nearly transparent: too little left to unmix reliably
+                    f = despill([w * m[i] + (1 - w) * f[i] for i in range(3)])
+                alpha.append(f'{a:.4f} {a:.4f} {a:.4f}\n')
+                color.append(' '.join(f'{v / 255:.4f}' for v in f) + '\n')
+    write_atomic(work / 'key_alpha.cube', ''.join(alpha))
+    write_atomic(work / 'key_color.cube', ''.join(color))
+    log(f"   avatar background keyed out: {screen} screen, drawn as #{''.join(f'{v:02X}' for v in key)}")
+    return {'alpha': 'key_alpha.cube', 'color': 'key_color.cube'}
+
+
 def cut_frames(times, nframes, limit, most=0):
     """Where the speech of a slide longer than `limit` frames is cut for the avatar: in the middle of
     pauses between sentences, into pieces of about equal length. A piece still longer than `most` frames
@@ -1851,7 +1972,7 @@ def seconds(k, default):
 def avatar_pieces(items, narration, prof):
     """The narration in pieces for ComfyUI: one per slide, slides longer than AVATAR_CHUNK seconds cut in
     pauses, none longer than the model can animate, none shorter (silence appended) -> [{slide, frame
-    (first frame in the video), n (frames), pcm}]."""
+    (first frame in the video), n (frames), pcm, quiet (frames without speech at its start and at its end)}]."""
     chunk = seconds('AVATAR_CHUNK', prof['chunk'])
     if prof['max'] and chunk > prof['max']:
         log(f"   AVATAR_CHUNK={chunk:g}: {prof['name']} animates at most {prof['max']:g} s at once, "
@@ -1861,22 +1982,25 @@ def avatar_pieces(items, narration, prof):
     out, f0 = [], 0
     for it, audio in zip(items, narration):
         cuts = [0, *cut_frames(it['times'], it['nframes'], limit, most), it['nframes']]
+        speech = [(int(t0 * FPS), math.ceil(t1 * FPS)) for t0, t1 in it['times']]
         for a, b in zip(cuts, cuts[1:]):
             pcm = audio[a * SPF * 2:b * SPF * 2]
+            said = [(max(a, s0), min(b, s1)) for s0, s1 in speech if s0 < b and s1 > a]
             out.append({'slide': it['idx'], 'frame': f0 + a, 'n': b - a,
-                        'pcm': pcm + bytes(max(0, least - len(pcm)))})
+                        'pcm': pcm + bytes(max(0, least - len(pcm))),
+                        'quiet': (said[0][0] - a, b - said[-1][1]) if said else (b - a, b - a)})
         f0 += it['nframes']
     return out
 
 
-def make_avatar(photo, items, narration, work, wfl):
-    """ComfyUI animates the photo with every piece of the narration; cached in WORK/avatar by workflow,
-    photo and speech, so a changed slide only costs its own pieces -> the pieces with their video."""
+def make_avatar(look, items, narration, work, wfl):
+    """ComfyUI animates the photo (look, see avatar_photo) with every piece of the narration; cached in WORK/avatar
+    by workflow, photo and speech, so a changed slide only costs its own pieces -> the pieces with their video."""
     wf, img, aud, wkey = wfl['wf'], wfl['img'], wfl['aud'], wfl['key']
     pieces = avatar_pieces(items, narration, wfl['profile'])
     d = work / 'avatar'
     d.mkdir(exist_ok=True)
-    pkey = fhash(photo)
+    pkey = look['pkey']
     for p in pieces:
         p['key'] = hsh(wkey, pkey, hashlib.sha1(p['pcm']).hexdigest())
         p['file'] = next((f for f in (d / (p['key'] + x) for x in VIDEO_EXT) if f.is_file()), None)
@@ -1897,7 +2021,7 @@ def make_avatar(photo, items, narration, work, wfl):
         die(f'no ComfyUI answers at {comfy_url()}: start ComfyUI or set COMFY_SERVER to its start command')
     with managed('COMFY', srv, E('COMFY_SERVER_CWD'), comfy_up, work):
         try:
-            photo_name = comfy_upload(pkey + photo.suffix.lower(), photo.read_bytes())
+            photo_name = comfy_upload(look['name'], look['data']())
             tick = progress(len(todo), 'avatar', every=1)
             for p in todo:
                 job = json.loads(json.dumps(wf))
@@ -1914,9 +2038,13 @@ def make_avatar(photo, items, narration, work, wfl):
 
 
 def avatar_track(pieces, work, venc, prof):
-    """Every piece at the frame rate of the video and exactly as long as its speech (a clip that is too
-    short holds its last frame), AVATAR_OFFSET seconds later -> list for ffmpeg's concat demuxer."""
+    """The avatar as one take: a clip per piece at the frame rate of the video, exactly as long as its speech and
+    AVATAR_OFFSET seconds later -> list for ffmpeg's concat demuxer. Around every cut, inside the pause there,
+    the end of the one piece fades into the start of the next (AVATAR_FADE seconds, at least two frames), and
+    where the offset leaves room the previous piece goes on (its clip runs past its speech, else its last frame is
+    held) rather than the next one waiting on its first frame."""
     shift = round(seconds('AVATAR_OFFSET', prof['offset']) * FPS)
+    half = max(0.0, seconds('AVATAR_FADE', 0.4)) * FPS / 2
     d = work / 'avatar_clips'
     d.mkdir(exist_ok=True)
     wh = run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
@@ -1925,25 +2053,78 @@ def avatar_track(pieces, work, venc, prof):
         w, h = (int(v) // 2 * 2 for v in wh[:2])
     except ValueError:
         die(f"no video in {pieces[0]['file']}")
-    # later: the first frame is held at the start; earlier: the first frames are dropped
-    vf = (f'fps={FPS},' + (f'trim=start_frame={-shift},setpts=PTS-STARTPTS,' if shift < 0 else '')
-          + f'scale={w}:{h},setsar=1,tpad=' + (f'start_mode=clone:start={shift}:' if shift > 0 else '')
-          + 'stop_mode=clone:stop=-1')
+    starts = [p['frame'] + shift for p in pieces]       # frame of the video that shows a clip's first frame
+    total = pieces[-1]['frame'] + pieces[-1]['n']
+    fades, end = [None], 0                  # fades[i]: frames [a, b) of the video where clip i-1 fades into clip i
+    for i in range(1, len(pieces)):
+        if half <= 0:
+            fades.append(None)
+            continue
+        lo = max(1, min(round(half), pieces[i - 1]['quiet'][1], pieces[i - 1]['n'] // 3))
+        hi = max(1, min(round(half), pieces[i]['quiet'][0], pieces[i]['n'] // 3))
+        a, b = max(end, starts[i] - lo, 0), min(starts[i] + hi, total)
+        fades.append((a, b) if a < b else None)
+        end = max(end, b)
+
+    def plan(k):
+        """The frames of the clip of piece k in runs [what, t0, t1) (frames of the video): ('one', j) shows clip j,
+        ('mix', i) fades clip i-1 into clip i."""
+        runs = []
+        for t in range(pieces[k]['frame'], pieces[k]['frame'] + pieces[k]['n']):
+            j = max(0, bisect.bisect_right(starts, t) - 1)
+            i = next((i for i in (j, j + 1) if 0 < i < len(pieces) and fades[i] and fades[i][0] <= t < fades[i][1]), 0)
+            what = ('mix', i) if i else ('one', j)
+            if runs and runs[-1][0] == what:
+                runs[-1][2] = t + 1
+            else:
+                runs.append([what, t, t + 1])
+        return runs
+
+    def graph(k):
+        """ffmpeg inputs and filter graph of the clip of piece k: frame i of clip j is shown at starts[j] + i, a
+        clip holds its first frame before it and its last frame after it."""
+        uses, segs = {}, []
+
+        def take(j, t0, t1):
+            uses.setdefault(j, []).append((t0 - starts[j], t1 - starts[j]))
+            return f'p{j}_{len(uses[j]) - 1}'
+        for n, ((kind, j), t0, t1) in enumerate(plan(k)):
+            if kind == 'one':
+                segs.append(f'[{take(j, t0, t1)}]null[s{n}]')
+            else:                           # smoothstep from the earlier clip (A) to the later one (B)
+                u = f'(N+{t0 - fades[j][0] + 0.5:g})/{fades[j][1] - fades[j][0]}'
+                segs.append(f"[{take(j - 1, t0, t1)}][{take(j, t0, t1)}]blend=all_expr='A+(B-A)*{u}*{u}*(3-2*{u})'[s{n}]")
+        ins, chains = [], []
+        for x, (j, spans) in enumerate(sorted(uses.items())):
+            if j > k:                       # only the start of a later clip is needed
+                ins += ['-t', f'{max(i1 for _, i1 in spans) / FPS + 1:.3f}']
+            ins += ['-i', pieces[j]['file']]
+            outs = ''.join(f'[r{j}_{m}]' for m in range(len(spans)))
+            chains.append(f'[{x}:v]fps={FPS},split={len(spans)}{outs}' if len(spans) > 1 else f'[{x}:v]fps={FPS}{outs}')
+            for m, (i0, i1) in enumerate(spans):
+                pre = max(0, -i0)
+                chains.append(f'[r{j}_{m}]tpad=start={pre}:start_mode=clone:stop=-1:stop_mode=clone,'
+                              f'trim=start_frame={i0 + pre}:end_frame={i1 + pre},setpts=PTS-STARTPTS,'
+                              f'scale={w}:{h},setsar=1,format=yuv420p[p{j}_{m}]')
+        return ins, ';'.join(chains + segs + [''.join(f'[s{n}]' for n in range(len(segs)))
+                                             + f'concat=n={len(segs)}:v=1:a=0[v]'])
     short = []
 
-    def clip(p):
-        out = d / f"{hsh(p['file'].name, p['n'], FPS, w, h, venc, *([shift] if shift else []))}.mp4"
+    def clip(k):
+        p = pieces[k]
+        ins, g = graph(k)
+        out = d / f"{hsh(g, [f.name for f in ins if isinstance(f, Path)], p['n'], venc, 'take1')}.mp4"
         if not out.exists():
             dur = run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', p['file']])
             if re.fullmatch(r'[\d.]+', dur.strip()) and float(dur) < p['n'] / FPS - 0.5:
                 short.append(p)
             tmp = out.with_name(out.stem + '.tmp.mp4')
-            run(['ffmpeg', '-y', '-v', 'error', '-i', p['file'], '-vf', vf, '-frames:v', p['n'],
+            run(['ffmpeg', '-y', '-v', 'error', *ins, '-filter_complex', g, '-map', '[v]', '-frames:v', p['n'],
                  *venc_args(venc, still=False), '-an', tmp])
             tmp.rename(out)
         return out
     with ThreadPoolExecutor(int(E('JOBS', '4'))) as ex:
-        clips = list(ex.map(clip, pieces))
+        clips = list(ex.map(clip, range(len(pieces))))
     keep = {c.name for c in clips}
     for f in d.iterdir():
         if f.name not in keep:
@@ -1986,14 +2167,20 @@ def run_deck():
     work.mkdir(parents=True, exist_ok=True)
     stop = E('STOP_AFTER')
     avatar = avatar_kind()
-    wfl = None
-    if avatar == 'photo':            # check the workflow now, not after the TTS stage
+    wfl = look = keyer = None
+    if avatar == 'photo':            # check the workflow and the photo now, not after the TTS stage
         wfl = load_workflow()
         local_ok(comfy_url(), 'ComfyUI')
         prof = wfl['profile']
         seconds('AVATAR_CHUNK', 0)
-        seconds('AVATAR_OFFSET', 0)
+        seconds('AVATAR_FADE', 0)
+        look = avatar_photo(Path(E('AVATAR')).expanduser().resolve())
         log(f"   avatar: {workflow_path().name}" + (f" ({prof['name']})" if prof['name'] else ''))
+        if look['screen']:
+            log(f"   transparent background: animated in front of a {look['screen']} screen, keyed out again")
+        off = seconds('AVATAR_OFFSET', prof['offset'])
+        if off:
+            log(f"   the avatar {abs(off):g} s {'later' if off > 0 else 'earlier'} than the speech")
         if prof['name'] == 'MiniMax H3':
             log('   NOTE: MiniMax H3 is under the MiniMax H3 Community License, which excludes the EU, the UK, '
                 'South Korea and the US: neither the model nor the videos made with it may be used there; '
@@ -2191,8 +2378,10 @@ def run_deck():
     track = None
     if avatar == 'photo':
         log(f'5/{ns} animating the avatar')
-        track = avatar_track(make_avatar(Path(E('AVATAR')).expanduser().resolve(), items, narration, work, wfl),
-                             work, venc, wfl['profile'])
+        pieces = make_avatar(look, items, narration, work, wfl)
+        track = avatar_track(pieces, work, venc, wfl['profile'])
+        if look['screen']:
+            keyer = avatar_keyer(pieces, look['screen'], work)
 
     log(f'{ns - 1}/{ns} rendering slide clips')
     dot = make_dot(work)
@@ -2228,10 +2417,14 @@ def run_deck():
                 else ['-i', Path(E('AVATAR')).expanduser().resolve()])
         nin = 3
         m = 30
-        pos = {'br': (f'W-w-{m}', f'H-h-{m}'), 'bl': (str(m), f'H-h-{m}'), 'tr': (f'W-w-{m}', str(m)),
+        low = 0 if keyer else m          # a head without background stands on the bottom edge of the video
+        pos = {'br': (f'W-w-{m}', f'H-h-{low}'), 'bl': (str(m), f'H-h-{low}'), 'tr': (f'W-w-{m}', str(m)),
                'tl': (str(m), str(m))}[E('AVATAR_POS', 'br')]
-        graph = (f"[2:v]scale=-2:{E('AVATAR_H', '320')},setsar=1[av];"
-                 f'[0:v][av]overlay=x={pos[0]}:y={pos[1]}:eof_action=pass')
+        graph = f"[2:v]scale=-2:{E('AVATAR_H', '320')},setsar=1"
+        if keyer:                        # alpha and the colors without the screen, from the LUTs of avatar_keyer
+            graph += (f",format=gbrp,split[kc][km];[km]lut3d=file={keyer['alpha']},extractplanes=g[ka];"
+                      f"[kc]lut3d=file={keyer['color']}[kf];[kf][ka]alphamerge")
+        graph += f'[av];[0:v][av]overlay=x={pos[0]}:y={pos[1]}:eof_action=pass'
     if subs == 'burn':
         sf = ("subtitles=filename=subs.srt:force_style='FontName=DejaVu Sans,FontSize=20,Outline=2,MarginV=30'")
         graph = f'{graph},{sf}' if graph else f'[0:v]{sf}'
