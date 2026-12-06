@@ -35,8 +35,10 @@ your own machine and only talks to services on localhost or your LAN.
   draws one calm path through the whole video: when the narration names a component, it moves there and
   circles it once – in a schema or chart the labeled part the sentence names (a shape of a group, or text
   of a vector graphic or chart such as a legend entry) – and otherwise it stands still, across slide
-  changes too. No tremor, no jumps, no resting corner; it appears with its first loop. What it circled and
-  when: `dot.tsv` in the work folder.
+  changes too. Every loop is drawn by hand: a little tilted, wider or narrower, ending a little short of
+  its start or past it – never twice the same. No tremor, no jumps, no resting corner; it appears with its
+  first loop. What it circled and when: `dot.tsv` in the work folder. A [photo avatar](#avatar-optional)
+  glances briefly at the slide where a component is named.
 - **Manual control:** markers in the speaker text override the automatic matching.
 - **Exact sync:** sentence-level TTS, frame-accurate audio/video, subtitles (SRT + MP4 track),
   loudness normalization.
@@ -264,6 +266,7 @@ All options are environment variables (full list in the header of `digilector.py
 | `AVATAR_OFFSET` | `0` | show the avatar this many seconds later than the speech (negative: earlier); default: as in the video the workflow saves (H3: its `audio_offset_frames`) |
 | `AVATAR_FADE` | `0.4` | where one piece ends and the next begins, the one fades into the other within this many seconds, in the pause there; `0`: hard cut |
 | `AVATAR_KEY` | `auto` | a photo with a transparent background is animated in front of a green screen (blue if the person shows green) that is keyed out again: `auto`, `green`, `blue`, `off` (the photo as it is) |
+| `AVATAR_GLANCE` | `1` | in a piece in which the narration names a component (where the laser dot circles it, in every style), the prompt asks the person to glance briefly at the slide – the eyes, the head turns very slightly at most; `0`: the prompts as they are |
 | `COMFY_RELEASE` | `1` | unload ComfyUI's models afterwards; `0` keeps them loaded |
 | `DEBUG` / `STOP_AFTER` | `0` / – | debug images / stop after `extract`, `map` or `tts` |
 
@@ -312,6 +315,15 @@ head then stands on the bottom edge of the video. Cut the person off at the bott
 that the cut edge is the one of the video. `AVATAR_KEY=green` or `blue` chooses the screen, `off`
 sends the photo as it is. A JPG, or a PNG without transparency, keeps its background: a rectangle in
 the corner, as before.
+
+**A glance at the slide:** the prompt of every piece in which the narration names a component – where
+the laser dot circles it, in every style, so that another style needs no new avatar – gets one more
+sentence: early on, about halfway through or towards the end of the piece the person glances briefly
+towards the slide – where the component is, as seen from the corner of the avatar – and back into the
+camera, a subtle movement of the eyes, the head turns very slightly at most. How closely it is followed
+is up to the model, and the moment is only roughly the one of the name: the shorter the pieces
+(`AVATAR_CHUNK`), the closer. `avatar.tsv` in the work folder lists the pieces with a glance.
+`AVATAR_GLANCE=0` leaves the prompts as they are.
 
 Two workflows come with digilector, `AVATAR_WORKFLOW` chooses (in the web interface: "Avatar-Modell"):
 
@@ -460,6 +472,9 @@ web interface:
   the ones titled "digilector image" and "digilector audio";
 - it ends with a "Save Video" (or "Video Combine") node, if there are several the one titled
   "digilector video";
+- the glance at the slide (`AVATAR_GLANCE`) goes into the text of its prompt: the node titled
+  "digilector prompt", else the only node with a `prompt` text, else the text encoder of the positive
+  prompt;
 - the video is as long as the audio: a longer one is cut, for a shorter one the last frame is held
   and digilector warns;
 - models that drift over long clips need shorter pieces, e.g. `AVATAR_CHUNK=60` for InfiniteTalk.

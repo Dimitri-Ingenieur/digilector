@@ -4,8 +4,9 @@
 # names (text of a vector graphic, as the PDF has it). The dot is followed frame by frame
 # in the sendcmd files of the slide clips and checked in the finished video: one calm path over the whole
 # video - it appears with its first loop, circles each component once as it is named (in a schema the
-# labeled box the sentence names), stands still in between (no tremor, no corner), keeps its place across
-# slide changes and never jumps. Then the planning on its own: moves that do not fit.
+# labeled box the sentence names), every loop by hand and a little different, stands still in between (no
+# tremor, no corner), keeps its place across slide changes, never jumps and never kinks. Then the planning
+# on its own: moves that do not fit.
 #   tests/dot_test.sh [output_dir]
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -75,9 +76,10 @@ EOF
 # dot (p) and of its trailing copies (q1, q2), None while not shown, from the sendcmd files of the clips;
 # step(f): how far the dot moved from frame f - 1 to f (None if not shown); slides: (first frame, end frame)
 # per slide; rows: dot.tsv (what the dot circled and when); loops: the rows with a loop; moving(f): frame f
-# within a move of dot.tsv; red(t, x, y): how red the video is at x, y at frame t (0..255).
+# within a move of dot.tsv; turn(f): how many degrees the way of the dot turns at frame f - 1; red(t, x, y):
+# how red the video is at x, y at frame t (0..255).
 cat > q.py <<'EOF'
-import math, re, subprocess, sys
+import itertools, math, re, subprocess, sys
 from pathlib import Path
 FPS, DOT = 25, 44
 work = Path('dot_digilector')
@@ -133,13 +135,32 @@ def sweep(r):
     return math.degrees(sum((b - a_ + math.pi) % (2 * math.pi) - math.pi for a_, b in zip(a, a[1:])))
 
 
-def closed(r):
-    """The loop of row r ends where it began: the dot passed its end point at the loop start (within 4 px and
-    what the loop bends away from the straight line between two frames)."""
-    end = fr[min(len(fr) - 1, math.ceil(r['t_still'] * FPS))]['p']
-    f = math.ceil(r['t_loop'] * FPS - 1e-6)
-    return any(on_segment(end, fr[k - 1]['p'], fr[k]['p'], 4 + 0.15 * dist(fr[k - 1]['p'], fr[k]['p']))
-               for k in (f, f + 1))
+def path(r):
+    """The centers of the dot during the loop of row r."""
+    return [fr[f]['p'] for f in frames(r['t_loop'], r['t_still'])]
+
+
+def gap(r):
+    """How far the loop of row r ends from where it began, as a share of its length."""
+    lp = path(r)
+    return dist(lp[0], lp[-1]) / sum(dist(a, b) for a, b in zip(lp, lp[1:]))
+
+
+def ext(r):
+    """How far the loop of row r passes its box on the left, the right, the top and the bottom (px)."""
+    lp, (x0, y0, x1, y1) = path(r), r['box']
+    return (x0 - min(p[0] for p in lp), max(p[0] for p in lp) - x1, y0 - min(p[1] for p in lp),
+            max(p[1] for p in lp) - y1)
+
+
+def turn(f):
+    """Degrees the way of the dot turns at frame f - 1, None unless it moves 4 px or more from frame to frame
+    there (below that the whole pixels of sendcmd blur the direction)."""
+    a, b, c = fr[f - 2]['p'], fr[f - 1]['p'], fr[f]['p']
+    if not (a and b and c) or dist(a, b) < 4 or dist(b, c) < 4:
+        return None
+    cos = ((b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1])) / dist(a, b) / dist(b, c)
+    return math.degrees(math.acos(max(-1.0, min(1.0, cos))))
 
 
 def outside(r, m=4):
@@ -195,8 +216,13 @@ expect "1 moves one after another" True \
   "$(q "all(a['t_still'] <= b['t_move'] + 1e-6 for a, b in zip(loops, loops[1:]))")"
 expect "1 the dot appears with its first loop and stays" True \
   "$(q "abs(first / FPS - max(0, rows[0]['t_loop'] - 0.3)) <= 1 / FPS and all(x['p'] for x in fr[first:])")"
-expect "1 each loop once around its component, clockwise, closed, outside it" True \
-  "$(q "all(355 <= sweep(r) <= 380 and closed(r) and outside(r) for r in loops)")"
+expect "1 each loop once around its component, clockwise, outside it, ending a little short of its start or past it" \
+  True "$(q "all(330 <= sweep(r) <= 430 and outside(r) and gap(r) <= 0.15 for r in loops)")"
+expect "1 by hand: the loops around the three boxes of the same size all differ (by 4 px or more on a side)" True \
+  "$(q "all(max(abs(a - b) for a, b in zip(ext(r), ext(s))) >= 4 for r, s in itertools.combinations(
+          [r for r in loops if r['text'] in ('Pumpe', 'Ventil', 'Tank')], 2))")"
+expect "1 smooth: no kink, the way turns at most 60 degrees from frame to frame, where it joins a loop too" True \
+  "$(q "max(turn(f) or 0 for f in range(2, len(fr))) <= 60")"
 expect "1 no tremor: the dot moves only on its way to a component and around it" True \
   "$(q "all(not step(f) for f in range(len(fr)) if not moving(f))")"
 expect "1 no jumps, at slide changes neither: at most 60 px from frame to frame (across the slide in a second)" True \
@@ -226,7 +252,7 @@ W=1280 H=720 FPS=25 TTS=dummy MAP=lexical STYLE=dot DEBUG=1 python3 "$ROOT/digil
   > run2.log 2>&1
 expect "2 digilector run" 0 "$?"
 ls -l --time-style=+%s.%N dot_digilector/clips > clips2.txt
-expect "2 no clip rendered again" "" "$(diff clips1.txt clips2.txt)"
+expect "2 no clip rendered again: the loops by hand, yet the same in every run" "" "$(diff clips1.txt clips2.txt)"
 
 echo "== 3 moves that do not fit"
 python3 - "$ROOT/digilector.py" > plan.txt 2>&1 <<'EOF'

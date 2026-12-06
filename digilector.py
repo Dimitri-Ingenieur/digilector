@@ -62,6 +62,9 @@ Environment variables (default in brackets):
       (audio_offset_frames of H3 Audio Drive)
     AVATAR_FADE (0.4): where one piece ends and the next begins, the one fades into the other within
       this many seconds, in the pause around the cut (0: hard cut)
+    AVATAR_GLANCE (1): the prompt of a piece in which the narration names a component (where the laser dot
+      circles it, in every style) asks for a brief, subtle glance at the slide (the node titled "digilector
+      prompt", else the only "prompt" input, else the text encoder of the positive prompt); 0: off
     AVATAR_KEY (auto): a photo with a transparent background is animated in front of a green screen
       (blue if the person shows green) and keyed out again: the head appears without a background on
       the slides, at the bottom edge. auto | green | blue | off (keep the photo's own background)
@@ -82,6 +85,7 @@ import json
 import math
 import mimetypes
 import os
+import random
 import re
 import secrets
 import shutil
@@ -1398,11 +1402,20 @@ def along(pts, step):
     return out
 
 
-def dot_ring(box, g):
-    """The loop of the dot around a box (dot centers about 2 px apart, clockwise from its left end, not closed):
-    a superellipse the same distance off the box on all sides - around a small compact box nearly a circle,
-    around a long or large one a rounded rectangle that keeps close to it; over a box that fills much of the
-    slide or is too wide or high to go around it. The dot stays fully on the slide."""
+def dot_area(g):
+    """Where the center of the dot may go: the dot stays fully on the slide -> x0, x1, y0, y1."""
+    return (g['ox'] + DOT / 2 + 2, g['ox'] + g['sw'] - DOT / 2 - 2, g['oy'] + DOT / 2 + 2,
+            g['oy'] + g['sh'] - DOT / 2 - 2)
+
+
+def dot_ring(box, g, rnd=None):
+    """The loop of the dot around a box -> (points about 2 px apart, clockwise from its left end, not closed;
+    margin: how far it passes the box; clearance: how close it comes to the box, None for a loop over it). A
+    superellipse the same distance off the box on all sides: around a small compact box nearly a circle, around
+    a long or large one a rounded rectangle that keeps close to it; over a box that fills much of the slide or
+    is too wide or high to go around it. With rnd (random.Random) a loop drawn by hand, every one different:
+    a little tilted, off center, wider or narrower, slightly dented - smooth, and never into the box. The dot
+    stays fully on the slide."""
     x0, y0, x1, y1 = box
     cx, cy, w, h = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
     pad = max(6.0, 0.25 * DOT)
@@ -1426,18 +1439,44 @@ def dot_ring(box, g):
     n = lo
     m = margin(n)
     a, b = A + m, B + m
-    if w * h > 0.25 * g['sw'] * g['sh'] or 2 * a > g['sw'] - DOT - 4 or 2 * b > g['sh'] - DOT - 4:
-        n, a, b = 2.0, 0.38 * w, 0.38 * h    # too large to go around on the slide: a loop over it
+    over = w * h > 0.25 * g['sw'] * g['sh'] or 2 * a > g['sw'] - DOT - 4 or 2 * b > g['sh'] - DOT - 4
+    if over:                                 # too large to go around on the slide: a loop over it
+        n, a, b = 2.0, 0.38 * w, 0.38 * h
+        m = max(0.5 * DOT, 0.08 * min(a, b))
     a, b = max(a, 0.7 * DOT), max(b, 0.7 * DOT)
-    lx0, lx1 = g['ox'] + DOT / 2 + 2, g['ox'] + g['sw'] - DOT / 2 - 2
-    ly0, ly1 = g['oy'] + DOT / 2 + 2, g['oy'] + g['sh'] - DOT / 2 - 2
-    raw = []
-    for i in range(1441):
-        th = math.pi + 2 * math.pi * i / 1440
-        c, s = math.cos(th), math.sin(th)
-        raw.append((min(lx1, max(lx0, cx + a * math.copysign(abs(c) ** (2 / n), c))),
-                    min(ly1, max(ly0, cy + b * math.copysign(abs(s) ** (2 / n), s)))))
-    return along(raw, 2.0)[:-1]
+    lx0, lx1, ly0, ly1 = dot_area(g)
+    tilt = math.radians(8) if over else min(math.radians(8), 0.5 * math.atan2(m, max(A, B)))   # ends stay off
+    hand = (rnd.uniform(-1, 1) * tilt,
+            rnd.uniform(-0.25, 0.25) * m, rnd.uniform(-0.25, 0.25) * m, rnd.uniform(-0.2, 0.3),
+            rnd.uniform(-0.2, 0.3), [(rnd.uniform(0, 0.15) * m, k, rnd.uniform(0, 2 * math.pi)) for k in (2, 3)]
+            ) if rnd else (0, 0, 0, 0, 0, [])
+
+    def shape(f):                            # the hand at strength f (0: the exact loop)
+        tilt, dx, dy, sa, sb, dents = hand
+        aa, bb = (a * (1 + 0.3 * sa * f), b * (1 + 0.3 * sb * f)) if over else (a + m * sa * f, b + m * sb * f)
+        th = [math.pi + 2 * math.pi * i / 1440 for i in range(1440)]
+        raw = [(aa * math.copysign(abs(math.cos(t)) ** (2 / n), math.cos(t)),
+                bb * math.copysign(abs(math.sin(t)) ** (2 / n), math.sin(t))) for t in th]
+        ct, st, pts = math.cos(tilt * f), math.sin(tilt * f), []
+        for i, (x, y) in enumerate(raw):
+            (px, py), (qx, qy) = raw[i - 1], raw[(i + 1) % 1440]
+            d = f * sum(amp * math.sin(k * th[i] + ph) for amp, k, ph in dents) / (math.hypot(qx - px, qy - py) or 1)
+            x, y = x + (qy - py) * d, y - (qx - px) * d          # dented outwards or inwards
+            pts.append((min(lx1, max(lx0, cx + dx * f + x * ct - y * st)),
+                        min(ly1, max(ly0, cy + dy * f + x * st + y * ct))))
+        return along(pts + pts[:1], 2.0)[:-1]
+
+    def clearance(pts):
+        c = math.inf
+        for x, y in pts:
+            ex, ey = max(x0 - x, 0, x - x1), max(y0 - y, 0, y - y1)
+            c = min(c, math.hypot(ex, ey) if ex or ey else -min(x - x0, x1 - x, y - y0, y1 - y))
+        return c
+    for f in ((1.0, 0.6, 0.3, 0.0) if rnd else (0.0,)):
+        pts = shape(f)
+        c = None if over else clearance(pts)
+        if c is None or c >= 0.5 * pad or not f:
+            return pts, m, c
 
 
 def entry(ring, p):
@@ -1456,15 +1495,17 @@ def entry(ring, p):
     return bi
 
 
-def dot_times(pts, iq, va, vl):
+def dot_times(pts, iq, va, vl, vmod=None):
     """When the dot passes the points pts, from rest to rest (seconds from the start): before point iq (the way
-    there) at up to va px/s, from it on (the loop) at up to vl; it gets up to speed within 0.3 s and slows down
-    within 0.4 s, at constant acceleration - no jerk at the start, no sudden stop."""
+    there) at up to va px/s, from it on (the loop) at up to vl times vmod(share of the loop behind it); it gets
+    up to speed within 0.3 s and slows down within 0.4 s, at constant acceleration - no jerk at the start, no
+    sudden stop."""
     k = len(pts)
     ds = [0.0] + [math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) for i in range(1, k)]
     v, up = [0.0] * k, max(va, vl) / 0.3
     for i in range(1, k):
-        v[i] = min(va if i < iq else vl, math.sqrt(v[i - 1] ** 2 + 2 * up * ds[i]))
+        cap = va if i < iq else vl * (vmod((i - iq) / max(1, k - 1 - iq)) if vmod else 1.0)
+        v[i] = min(cap, math.sqrt(v[i - 1] ** 2 + 2 * up * ds[i]))
     v[-1] = 0.0
     for i in range(k - 2, -1, -1):
         v[i] = min(v[i], math.sqrt(v[i + 1] ** 2 + 2 * (va if i < iq else vl) / 0.4 * ds[i + 1]))
@@ -1476,33 +1517,58 @@ def dot_times(pts, iq, va, vl):
 
 def dot_plan(items, g, work=None):
     """The laser dot over the whole video, one calm path. It fades in where it first circles something. When
-    the narration names the next component, it moves there in a straight line, joins the loop around it along
-    the loop, circles it once and stands still where the loop closed - without a tremor, across slide changes,
+    the narration names the next component, it moves there in a gentle curve, joins the loop around it along
+    the loop, circles it once by hand - every loop a little different in shape and pace, ending a little
+    before or past where it began - and stands still where it ended, without a tremor, across slide changes,
     until the narration names the next one. A move fits into its slide and ends before the next one is due
-    (up to 1.6 times faster; else only the way there, else not at all). Returns at(t) - the dot center at time
-    t of the video, None before it appears - and the time it appears (None: never)."""
+    (up to 1.6 times faster; else only the way there, else not at all). The same deck gives the same path.
+    Returns at(t) - the dot center at time t of the video, None before it appears - and the time it appears
+    (None: never)."""
     mv = float(E('DOT_MOVE', '0.35'))
+    lx0, lx1, ly0, ly1 = dot_area(g)
     trig = [(it['start'] + t, box, what, it) for it in items for t, box, what in dot_targets(it)]
     moves, p, free, appear, rows = [], None, 0.0, None, []
     for k, (T, box, text, it) in enumerate(trig):
         s0, s1 = it['start'], it['start'] + it['dur']
         limit = min(s1 - 0.05, trig[k + 1][0] - 0.1 if k + 1 < len(trig) else s1)
-        ring = dot_ring(box, g)
+        rnd = random.Random(hsh('dot', f'{T:.3f}', box, text))
+        ring, m, clear = dot_ring(box, g, rnd)
         per = sum(math.hypot(ring[i][0] - ring[i - 1][0], ring[i][1] - ring[i - 1][1]) for i in range(len(ring)))
-        vl = per / min(3.0, max(1.5, 1.2 + 0.6 * per / H))
+        vl = per / (min(3.0, max(1.5, 1.2 + 0.6 * per / H)) * rnd.uniform(0.88, 1.15))
+        more = rnd.uniform(-0.03, 0.12)      # the loop ends a little before or past where it began,
+        drift = rnd.uniform(-min(0.3 * m, max(0.0, clear - 3)) if clear is not None else -0.3 * m, 0.4 * m)
+        pace, phase, bow = rnd.uniform(0.08, 0.16), rnd.uniform(0, 2 * math.pi), rnd.uniform(-0.08, 0.08)
+
+        def loop(i):                         # ... and a little inside or outside of it (drift)
+            n = len(ring)
+            idx = [(i + j) % n for j in range(n + round(more * n) + 1)]
+            out = []
+            for j, r in enumerate(idx):
+                (px, py), (qx, qy) = ring[r - 1], ring[(r + 1) % n]
+                d = drift * j / (len(idx) - 1) / (math.hypot(qx - px, qy - py) or 1)
+                out.append((min(lx1, max(lx0, ring[r][0] + (qy - py) * d)),
+                            min(ly1, max(ly0, ring[r][1] - (qx - px) * d))))
+            return out
         if p is None:                        # first appearance: at the left end of the loop
-            ways = [(ring + ring[:1], 0, vl), (ring[:1], 0, vl)]
+            ways = [(loop(0), 0, vl), (ring[:1], 0, vl)]
         else:
             i = entry(ring, p)
             q = ring[i]
             d = math.hypot(q[0] - p[0], q[1] - p[1])
             line = along([p, q], 2.0)[:-1] if d >= 4 else []
+            for j, (x, y) in enumerate(line):  # bent to one side, joining the loop along it all the same
+                u = j / len(line)
+                b = bow * u * (1 - u) ** 2 / 0.148
+                line[j] = (min(lx1, max(lx0, x - (q[1] - p[1]) * b)), min(ly1, max(ly0, y + (q[0] - p[0]) * b)))
             va = max(vl, d / max(0.15, min(1.3, mv + 0.55 * d / H) - 0.2))
-            ways = [(line + ring[i:] + ring[:i + 1], len(line), va)] + ([(line + [q], len(line), va)] if line else [])
+            ways = [(line + loop(i), len(line), va)] + ([(line + [q], len(line), va)] if line else [])
         s_min = max(free, s0)
         done = None
+
+        def vmod(u):
+            return 1 + pace * math.sin(2 * math.pi * u + phase)
         for pts, iq, va in ways:
-            ts = dot_times(pts, iq, va, vl) if len(pts) > 1 else [0.0]
+            ts = dot_times(pts, iq, va, vl, vmod) if len(pts) > 1 else [0.0]
             tq, tt = ts[iq], ts[-1]
             if limit <= T or limit <= s_min or (p is None and limit - max(T, s_min) < 0.3):
                 break
@@ -1686,9 +1752,10 @@ def avatar_profile(wf):
 
 
 def load_workflow():
-    """AVATAR_WORKFLOW, a ComfyUI workflow in API format -> {wf, img (photo node), aud (speech node),
-    key (cache key), profile}. The photo goes into the node titled "digilector image", else into the only
-    LoadImage node, the speech into the node titled "digilector audio", else into the only LoadAudio node."""
+    """AVATAR_WORKFLOW, a ComfyUI workflow in API format -> {wf, img (photo node), aud (speech node), txt
+    ((node, input) of the prompt text or None), key (cache key), profile}. The photo goes into the node titled
+    "digilector image", else into the only LoadImage node, the speech into the node titled "digilector audio",
+    else into the only LoadAudio node."""
     p = workflow_path()
     if not p.is_file():
         w = E('AVATAR_WORKFLOW')
@@ -1716,10 +1783,27 @@ def load_workflow():
             die(f'{p}: node {found[0]} ({wf[found[0]]["class_type"]}) has no input "{key}" for a file name')
         return found[0]
     img, aud = node('image', 'LoadImage', 'image'), node('audio', 'LoadAudio', 'audio')
+
+    def prompt():
+        """Where the workflow takes the text of its prompt -> (node, input), None if it has none: the node
+        titled "digilector prompt", else the only node with a text input "prompt" (MiniMax H3), else the text
+        encoder of the positive prompt (LongCat: CLIPTextEncode)."""
+        for k, n in wf.items():
+            if title(n) == 'digilector prompt':
+                key = next((x for x in ('text', 'prompt') if isinstance(n['inputs'].get(x), str)), None)
+                if key:
+                    return k, key
+        found = [k for k, n in wf.items() if isinstance(n['inputs'].get('prompt'), str)]
+        if len(found) == 1:
+            return found[0], 'prompt'
+        enc = [k for k, n in wf.items() if isinstance(n['inputs'].get('text'), str)]
+        pos = [k for k in enc if any(n['inputs'].get('positive') == [k, 0] for n in wf.values())]
+        neg = [k for k in enc if any(n['inputs'].get('negative') == [k, 0] for n in wf.values())]
+        return (pos[0], 'text') if len(pos) == 1 else (enc[0], 'text') if len(enc) == 1 and not neg else None
     # cache key: what changes the video - not the titles, not the example files the workflow was saved with
     plain = json.loads(json.dumps({k: {'class_type': n['class_type'], 'inputs': n['inputs']} for k, n in wf.items()}))
     plain[img]['inputs']['image'] = plain[aud]['inputs']['audio'] = ''
-    return {'wf': wf, 'img': img, 'aud': aud, 'key': hsh(json.dumps(plain, sort_keys=True)),
+    return {'wf': wf, 'img': img, 'aud': aud, 'txt': prompt(), 'key': hsh(json.dumps(plain, sort_keys=True)),
             'profile': avatar_profile(wf)}
 
 
@@ -2096,21 +2180,75 @@ def avatar_pieces(items, narration, prof):
     return out
 
 
+def avatar_glance(marks, p):
+    """What the prompt of avatar piece p adds where the narration names a component in it (marks: (time, box)
+    in the video): the person glances briefly at the slide, towards the component as seen from the corner of
+    the avatar - early, about halfway or towards the end of the piece, or now and then if it names more than
+    one. Only the eyes, the head turns very slightly at most -> (sentence, short note for avatar.tsv), ('', '')
+    if the piece names none."""
+    t0, t1 = p['frame'] / FPS, (p['frame'] + p['n']) / FPS
+    mine = [(t, b) for t, b in marks if t0 <= t < t1]
+    if not mine:
+        return '', ''
+    h, pos = int(E('AVATAR_H', '320')), E('AVATAR_POS', 'br')
+    fx = W - 30 - 0.375 * h if pos[1:] == 'r' else 30 + 0.375 * h      # the face, about (a photo of 3:4)
+    fy = H - 0.55 * h if pos[:1] == 'b' else 30 + 0.45 * h
+    dx = sum((b[0] + b[2]) / 2 - fx for _, b in mine) / len(mine)
+    dy = sum((b[1] + b[3]) / 2 - fy for _, b in mine) / len(mine)
+    side = 'left' if dx < 0 else 'right'
+    if abs(dy) < 0.4 * abs(dx):
+        where = f'the {side} of the image'
+    elif abs(dx) < 0.4 * abs(dy):
+        where = f"the {'top' if dy < 0 else 'bottom'} of the image"
+    else:
+        where = f"the {'upper' if dy < 0 else 'lower'} {side} of the image"
+    u = (mine[0][0] - t0) / max(1e-6, t1 - t0)
+    when = ('Now and then' if len(mine) > 1 else 'Early on' if u < 0.3 else 'About halfway through' if u < 0.7
+            else 'Towards the end')
+    return (f'{when}, while speaking, they glance briefly with their eyes towards {where}, where the slide is, '
+            'and then look straight back into the camera: a subtle movement of the eyes, the head turns only '
+            f'very slightly.', f'{when.lower()}: {where}')
+
+
+def with_glance(text, s):
+    """The prompt text with sentence s before what it says about the end of the clip or its audio (MiniMax H3),
+    else at its end."""
+    for mark in ('At the end', 'Audio:'):
+        i = text.find(mark)
+        if i >= 0:
+            return text[:i] + s + ' ' + text[i:]
+    return text.rstrip() + ' ' + s
+
+
 def make_avatar(look, items, narration, work, wfl):
     """ComfyUI animates the photo (look, see avatar_photo) with every piece of the narration; cached in WORK/avatar
-    by workflow, photo and speech, so a changed slide only costs its own pieces -> the pieces with their video."""
+    by workflow, photo and speech, so a changed slide only costs its own pieces -> the pieces with their video.
+    In a piece in which the narration names a component - where the laser dot circles it (dot_targets), in
+    every style, so that the style needs no new avatar - the person glances at the slide (AVATAR_GLANCE, see
+    avatar_glance)."""
     wf, img, aud, wkey = wfl['wf'], wfl['img'], wfl['aud'], wfl['key']
     pieces = avatar_pieces(items, narration, wfl['profile'])
     d = work / 'avatar'
     d.mkdir(exist_ok=True)
     pkey = look['pkey']
+    glance = E('AVATAR_GLANCE', '1') == '1'
+    marks = [(it['start'] + t, box) for it in items for t, box, _ in dot_targets(it)] if glance else []
+    glance = bool(marks)
+    if glance and not wfl['txt']:
+        log('   AVATAR_GLANCE: the workflow has no prompt to tell the avatar to glance at the slide '
+            '(give its node the title "digilector prompt")')
+        glance = False
     for p in pieces:
-        p['key'] = hsh(wkey, pkey, hashlib.sha1(p['pcm']).hexdigest())
+        p['glance'], p['look'] = avatar_glance(marks, p) if glance else ('', '')
+        p['key'] = hsh(wkey, pkey, hashlib.sha1(p['pcm']).hexdigest(), *[p['glance']] * bool(p['glance']))
         p['file'] = next((f for f in (d / (p['key'] + x) for x in VIDEO_EXT) if f.is_file()), None)
         if p['file']:
             os.utime(p['file'])      # in use: the housekeeping of the web UI keeps it
-    (work / 'avatar.tsv').write_text('piece\tslide\tt_start\tt_end\tkey\n' + ''.join(
-        f"{i}\t{p['slide']}\t{p['frame'] / FPS:.2f}\t{(p['frame'] + p['n']) / FPS:.2f}\t{p['key']}\n"
+    if glance:
+        log(f"   the avatar glances at the slide in {sum(1 for p in pieces if p['glance'])} of {len(pieces)} pieces, "
+            f'where the narration names a component')
+    (work / 'avatar.tsv').write_text('piece\tslide\tt_start\tt_end\tkey\tglance\n' + ''.join(
+        f"{i}\t{p['slide']}\t{p['frame'] / FPS:.2f}\t{(p['frame'] + p['n']) / FPS:.2f}\t{p['key']}\t{p['look']}\n"
         for i, p in enumerate(pieces, 1)), encoding='utf-8')
     todo = [p for p in pieces if p['file'] is None]
     if not todo:
@@ -2130,6 +2268,9 @@ def make_avatar(look, items, narration, work, wfl):
                 job = json.loads(json.dumps(wf))
                 job[img]['inputs']['image'] = photo_name
                 job[aud]['inputs']['audio'] = comfy_upload(p['key'] + '.wav', wav_bytes(p['pcm']))
+                if p['glance']:
+                    n, k = wfl['txt']
+                    job[n]['inputs'][k] = with_glance(job[n]['inputs'][k], p['glance'])
                 f = comfy_output(comfy_run(job, f"slide {p['slide']} at {clock(p['frame'] / FPS)}"), wf)
                 p['file'] = d / (p['key'] + Path(f['filename']).suffix.lower())
                 comfy_download(f, p['file'])

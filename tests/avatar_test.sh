@@ -4,7 +4,8 @@
 # half of the photo with another color for every prompt. Pieces, uploads, the order of the VRAM
 # releases, the position of every piece in the video, the cache, a clip shorter than its speech, the
 # checks of the workflow, ComfyUI errors, a cancel, the MiniMax H3 workflow, AVATAR_OFFSET, the pieces
-# fading into each other (AVATAR_FADE) and a photo with a transparent background keyed out (AVATAR_KEY).
+# fading into each other (AVATAR_FADE), a photo with a transparent background keyed out (AVATAR_KEY) and a
+# glance at the slide where the narration names a component (AVATAR_GLANCE).
 #   tests/avatar_test.sh [output_dir]
 # Ports: SPEECH_PORT (18290), COMFY_PORT (18288), COMFY_PORT2 (18289, started by digilector itself),
 # FREE_PORT (18299, must stay unused).
@@ -17,7 +18,7 @@ SP=${SPEECH_PORT:-18290} CP=${COMFY_PORT:-18288} CP2=${COMFY_PORT2:-18289} NP=${
 
 # settings from the calling shell would change the runs
 for v in $(compgen -e); do
-  case "$v" in TTS*|LLM_*|COMFY_*|AVATAR*|FAKE_*|MAP|STOP_AFTER|WORK|ALLOW_REMOTE|SERVER_TIMEOUT|DEBUG|W|H|FPS) unset "$v" ;; esac
+  case "$v" in TTS*|LLM_*|COMFY_*|AVATAR*|FAKE_*|MAP|STOP_AFTER|WORK|ALLOW_REMOTE|SERVER_TIMEOUT|DEBUG|W|H|FPS|STYLE|DOT_*|HL_*) unset "$v" ;; esac
 done
 export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}" NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export PYTHONIOENCODING=utf-8
@@ -66,7 +67,7 @@ That covers the basics for today.
 [[Charging]] When charging, the lithium ions move from the cathode to the anode.
 [[-]] That covers the basics for today.
 EOF
-for k in 1 2 3 4 5 6 7 8 9 10; do
+for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
   ffmpeg -v error -y -f lavfi -i "testsrc2=size=400x500" -vf "hue=h=$((k * 50))" -frames:v 1 "photo$k.png" || exit 1
 done
 ffmpeg -v error -y -f lavfi -i testsrc=size=320x320:rate=25:duration=3 -pix_fmt yuv420p Kopf.mp4 || exit 1
@@ -151,7 +152,7 @@ rgb = {'FF0000': (255, 0, 0), '00FF00': (0, 255, 0), '0000FF': (0, 0, 255), 'FFF
        'FF00FF': (255, 0, 255), '00FFFF': (0, 255, 255)}
 rows = [r.split('\t') for r in open('demo_digilector/avatar.tsv', encoding='utf-8').read().splitlines()[1:]]
 bad = []
-for piece, slide, t0, t1, key in rows:
+for piece, slide, t0, t1, key, *_ in rows:
     for t in (float(t0) + 0.3, (float(t0) + float(t1)) / 2, float(t1) - 0.3):
         raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{t:.3f}', '-i', 'demo.mp4', '-frames:v', '1', '-vf',
                               'crop=100:60:1080:600', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
@@ -245,7 +246,7 @@ def frame(t, *src):
                            '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
 
 
-for piece, slide, t0, t1, k in rows:
+for piece, slide, t0, t1, k, *_ in rows:
     t = (float(t0) + float(t1)) / 2
     fr, ref = frame(t, 'demo.mp4'), frame(t, '-f', 'concat', '-safe', '0', 'demo_digilector/clips.txt')
     if len(fr) != 1280 * 720 * 3 or len(ref) != len(fr):
@@ -264,6 +265,39 @@ for piece, slide, t0, t1, k in rows:
     if c != key and far(low, rgb.get(c, (-99, -99, -99)), 25):
         bad.append(f'piece {piece}: {low} at the bottom edge, its color {c}')
 print(not bad and len(rows) > 0 or bad)
+EOF
+}
+
+# glances WF NODE INPUT: True if every piece animated since MARK got the prompt of the workflow WF (the text
+# in input INPUT of its node NODE) with a glance at the slide added exactly when the narration names a
+# component during the piece (t_named of demo_digilector/dot.tsv, a run with the laser dot) - before what
+# the prompt says about the end of the clip, else at its end; towards the left, where the slide is as seen
+# from the avatar in the bottom right corner - and avatar.tsv notes it; pieces with a glance and without
+glances() {
+  python3 - "$LOG" "$MARK" "$@" <<'EOF'
+import json, re, sys
+log, mark, wf, node, inp = sys.argv[1:]
+c = [json.loads(line) for line in open(log, encoding='utf-8').read().splitlines()[int(mark):]]
+texts = {x['payload']['audio']: x['payload']['texts'].get(node) for x in c if x['path'] == '/prompt'}
+orig = json.load(open(wf, encoding='utf-8'))[node]['inputs'][inp]
+rows = [r.split('\t') for r in open('demo_digilector/avatar.tsv', encoding='utf-8').read().splitlines()[1:]]
+dot = [r.split('\t') for r in open('demo_digilector/dot.tsv', encoding='utf-8').read().splitlines()[1:]]
+marks = [float(r[1]) for r in dot]
+glance = re.compile(r'(Now and then|Early on|About halfway through|Towards the end), while speaking, they glance '
+                    r'briefly with their eyes towards the (upper |lower )?left of the image, where the slide is, '
+                    r'and then look straight back into the camera: a subtle movement of the eyes, the head turns '
+                    r'only very slightly\.')
+bad, n = [], 0
+for piece, slide, t0, t1, key, note in rows:
+    want = any(float(t0) <= t < float(t1) for t in marks)
+    text = texts.get(f'digilector/{key}.wav')
+    m = glance.search(text or '')
+    i = orig.find('At the end')
+    exp = orig if not m else orig[:i] + m.group() + ' ' + orig[i:] if i >= 0 else orig.rstrip() + ' ' + m.group()
+    if text != exp or bool(m) != want or bool(note) != want:
+        bad.append(f'piece {piece} ({t0}-{t1} s): dot {want}, avatar.tsv {note!r}, prompt {text!r}')
+    n += want
+print(not bad and 0 < n < len(rows) or bad or f'{n} of {len(rows)} pieces with a glance')
 EOF
 }
 
@@ -561,6 +595,25 @@ expect "16 AVATAR_KEY=off: ComfyUI gets the photo as it is" True \
 hasnt "16 AVATAR_KEY=off: nothing keyed out" "keyed out" run33.log
 dl run34 AVATAR=cutout.png AVATAR_KEY=pink
 has "16 unknown value" "AVATAR_KEY must be auto, green, blue or off, not 'pink'" run34.log
+
+echo "== 17 the narration names a component: the avatar glances at the slide (AVATAR_GLANCE)"
+dl run35 AVATAR=photo11.png STYLE=dot
+expect "17 digilector run" 0 "$RC"
+has "17 noted in the log" "the avatar glances at the slide in" run35.log
+expect "17 LongCat: at the end of the prompt, in exactly the pieces that name a component" True \
+  "$(glances "$WF" 3 text)"
+cp demo_digilector/avatar.tsv glance1.tsv
+dl run36 AVATAR=photo11.png STYLE=dot AVATAR_GLANCE=0
+expect "17 AVATAR_GLANCE=0: the pieces with a glance animated again without it, the others from the cache" True \
+  "$(q 'len(prompts) == sum(1 for r in open("glance1.tsv").read().splitlines()[1:] if r.split("\t")[5]) > 0
+        and not any("glance" in t for x in prompts for t in x["payload"]["texts"].values())
+        and not any(r[5] for r in rows)')"
+dl run37 AVATAR=photo11.png STYLE=box COMFY_URL="http://127.0.0.1:$NP"
+expect "17 another style: the same glances, every piece from the cache" "0 True" \
+  "$(q 'len(c)') $(cmp -s glance1.tsv demo_digilector/avatar.tsv && echo True)"
+dl run39 AVATAR=photo12.png STYLE=dot AVATAR_WORKFLOW=h3
+expect "17 MiniMax H3 digilector run" 0 "$RC"
+expect "17 MiniMax H3: before what the prompt says about the end of the clip" True "$(glances "$WF3" 9 prompt)"
 
 if [ "$FAILED" -gt 0 ]; then
   echo "$FAILED checks failed, logs in $OUT"

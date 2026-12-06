@@ -21,8 +21,9 @@ FAKE_COMFY_TAIL seconds (1.0; negative: shorter), FAKE_COMFY_SIZE (240x320) at t
 node (25 without one), saved as output/<filename_prefix>_00001_.mp4 like Save Video.
 FAKE_COMFY_DELAY: seconds per prompt (0), FAKE_COMFY_FAIL=oom: every prompt fails with CUDA out of
 memory, FAKE_COMFY_FADE=1: every video fades in from black during its first second.
-Every request is appended to --log as a JSON line (server, method, path, payload); every prompt run as
-method EXEC with image, audio, seconds, color, fps, output, out_seconds.
+Every request is appended to --log as a JSON line (server, method, path, payload; for /prompt the classes
+of the workflow, its image and audio and its texts: the inputs text and prompt by node); every prompt run
+as method EXEC with image, audio, seconds, color, fps, output, out_seconds.
 
   python3 tests/fake_comfy_server.py --port 18188 --log calls.jsonl [--dir fake_comfy]
 """
@@ -254,14 +255,16 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw) if raw else {}
         except ValueError:
             body = None
-        if path == '/prompt' and isinstance(body, dict):   # the workflow in short: its classes and files
+        if path == '/prompt' and isinstance(body, dict):   # the workflow in short: classes, files, texts
             wf = body.get('prompt') if isinstance(body.get('prompt'), dict) else {}
-            nodes = [n for n in wf.values() if isinstance(n, dict) and isinstance(n.get('inputs'), dict)]
-            files = {n.get('class_type'): n['inputs'].get(k) for n in nodes
+            nodes = {k: n for k, n in wf.items() if isinstance(n, dict) and isinstance(n.get('inputs'), dict)}
+            files = {n.get('class_type'): n['inputs'].get(k) for n in nodes.values()
                      for cls, k in (('LoadImage', 'image'), ('LoadAudio', 'audio')) if n.get('class_type') == cls}
             record('POST', path, {'prompt_id': body.get('prompt_id'), 'client_id': body.get('client_id'),
-                                  'classes': sorted(str(n.get('class_type')) for n in nodes),
-                                  'image': files.get('LoadImage'), 'audio': files.get('LoadAudio')})
+                                  'classes': sorted(str(n.get('class_type')) for n in nodes.values()),
+                                  'image': files.get('LoadImage'), 'audio': files.get('LoadAudio'),
+                                  'texts': {k: n['inputs'][x] for k, n in nodes.items() for x in ('text', 'prompt')
+                                            if isinstance(n['inputs'].get(x), str)}})
         else:
             record('POST', path, body)
         if path == '/prompt':
