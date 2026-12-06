@@ -33,7 +33,8 @@ your own machine and only talks to services on localhost or your LAN.
   shapes inside (scaled) groups – taken from the rendered page, not guessed.
 - **Highlight styles:** box, spotlight, moving laser dot, box + dot, or spotlight + dot. The dot moves like a
   hand-held pointer: in arcs, with a slight tremor, and on a diagram or picture it circles one component
-  after the other (the shapes of a group, or the parts it finds in a picture).
+  after the other (the shapes of a group, or the parts it finds in a picture). It never disappears: it starts
+  and ends every slide in the top left corner and rests there during longer pauses (`DOT_PARK`, 2.5 s).
 - **Manual control:** markers in the speaker text override the automatic matching.
 - **Exact sync:** sentence-level TTS, frame-accurate audio/video, subtitles (SRT + MP4 track),
   loudness normalization.

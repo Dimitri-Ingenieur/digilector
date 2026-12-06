@@ -35,6 +35,8 @@ localhost oder im LAN.
 - **Markierungsstile:** Kasten, Spotlight, wandernder Laserpunkt, Kasten + Punkt oder Spotlight + Punkt.
   Der Punkt bewegt sich wie von Hand geführt: in Bögen, mit leichtem Zittern, und auf einem Schema oder Bild
   umkreist er eine Komponente nach der anderen (die Formen einer Gruppe oder die Teile, die er im Bild findet).
+  Er verschwindet nie: Jede Folie beginnt und endet mit ihm in der oberen linken Ecke, und dort ruht er auch
+  in längeren Pausen (`DOT_PARK`, 2,5 s).
 - **Manuelle Steuerung:** Marker im Sprechertext übersteuern die automatische Zuordnung.
 - **Exakt synchron:** TTS pro Satz, bildgenaues Audio/Video, Untertitel (SRT + MP4-Spur),
   Lautheitsnormalisierung.

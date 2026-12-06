@@ -44,7 +44,7 @@ Environment variables (default in brackets):
     LLM_VISION (0)  LLM_NOTHINK (1)
   STYLE (box): box | spot | dot | both | spotdot (spotlight and laser dot)
     HL_COLOR (0xE53935)  HL_FILL (0xFFEB3B@0.22, empty = off)  HL_T (5)  HL_PAD (10)
-    SPOT_A (0.45)  HL_LEAD (0.15)  HL_HOLD (0.3)  DOT_MOVE (0.35)  DOT_SIZE (44)
+    SPOT_A (0.45)  HL_LEAD (0.15)  HL_HOLD (0.3)  DOT_MOVE (0.35)  DOT_SIZE (44)  DOT_PARK (2.5)
   PAUSE_START (0.5) PAUSE_SENT (0.35) PAUSE_END (0.8) EMPTY_DUR (3.0)
   VENC (auto): auto | h264_nvenc | libx264   CQ (23)  CRF (20)
   SUBS (soft): soft | burn | off   SUB_LANG (ger)   LOUDNORM (1)
@@ -1301,7 +1301,7 @@ def make_dot(work):
 
 
 DOT_STYLES = ('dot', 'both', 'spotdot')
-HAND = 'hand1'                           # version of the pointer motion, part of the clip cache key
+HAND = 'hand2'                           # version of the pointer motion, part of the clip cache key
 
 
 def anchor(seg):
@@ -1368,72 +1368,94 @@ def tremor(t, ph):
             k * (0.7 * math.sin(7.4 * t + ph[3]) + 0.4 * math.sin(19.3 * t + ph[4]) + 1.2 * math.sin(1.1 * t + ph[5])))
 
 
-def dot_cmds(segs):
-    """Laser dot guided like by hand: arcs between the elements, rests with a slight tremor on text,
-    and on a schema it circles one component after the other, evenly over the time it is talked about."""
+def dot_home(g):
+    """Rest position of the dot (center): top left corner of the slide, top right if the avatar sits there."""
+    m = DOT * 0.9
+    if E('AVATAR') and E('AVATAR_POS', 'br') == 'tl':
+        return g['ox'] + g['sw'] - m, g['oy'] + m
+    return g['ox'] + m, g['oy'] + m
+
+
+def dot_cmds(segs, nframes, home):
+    """Laser dot guided like by hand, always visible: it starts and ends every slide in its rest corner
+    (so slide changes are seamless), moves in arcs between the elements, rests with a slight tremor on text,
+    circles the components of a schema, and goes back to the corner when nothing is talked about for a while."""
     mv = float(E('DOT_MOVE', '0.35'))
+    park = float(E('DOT_PARK', '2.5'))
     rnd = random.Random(hsh(HAND, json.dumps(segs)))
     ph = [rnd.uniform(0, 6.3) for _ in range(6)]
-    acts, shown = [], []                 # acts: (start, end, f(u)); shown: intervals with a visible dot
-    cur, prev_end, vis0 = None, 0.0, None
+    nframes = int(nframes)
+    dur = nframes / FPS
+    acts = [(0.0, 0.0, lambda u, p=home: p)]   # (start, end, f(u)), in order of start
+
+    def pos(t):
+        for a0, a1, f in reversed(acts):
+            if a0 <= t:
+                return f(1.0 if a1 <= a0 else min(1.0, (t - a0) / (a1 - a0)))
+        return home
+
+    def mdur(p, q):
+        """A longer way takes a little longer, never a jump."""
+        return min(1.3, mv + 0.55 * math.hypot(q[0] - p[0], q[1] - p[1]) / H)
+
+    def go(ts, q, d=None, until=None):
+        """Move to q from wherever the dot is at ts (it may leave the previous action early)."""
+        ts = max(0.0, ts, acts[-1][0])
+        p = pos(ts)
+        d = mdur(p, q) if d is None else d
+        if until is not None:
+            d = max(0.0, min(d, until - ts))
+        acts.append((ts, ts + d, hand_move(p, q, rnd)))
+        return ts + d
+
     for i, sg in enumerate(segs):
         t0, t1, box, kind = sg[0], sg[1], sg[2], sg[3]
         parts = sg[4] if len(sg) > 4 else []
-        if kind in DIAGRAMS:
-            rings = [ring(b) for b in parts] or [ring(box, inside=True)]
-        else:
-            rings = []
+        rings = ([ring(b) for b in parts] or [ring(box, inside=True)]) if kind in DIAGRAMS else []
         tgt = anchor(sg)
+        cur = pos(max(0.0, t0 - mv))
+        if rings:
+            r = rings[0]
+            th = on_ring(r, cur)
+            tgt = (r[0] + r[2] * math.cos(th), r[1] + r[3] * math.sin(th))
+        t = go(t0 - mdur(cur, tgt), tgt, until=dur)
         if rings:
             d = min(0.45, mv + 0.1)
-            span = t1 - t0
+            span = t1 - t
             n = max(1, min(len(rings), int((span + d) // (1.0 + d))))
             if n < len(rings):           # too little time: the largest components, in their order
                 big = sorted(range(len(rings)), key=lambda j: -rings[j][2] * rings[j][3])[:n]
                 rings = [rings[j] for j in sorted(big)]
             c = min(2.4, (span - (n - 1) * d) / n)
-            if c < 0.6:
-                rings = []
-        if rings:
-            r = rings[0]
-            th = on_ring(r, cur if cur else (r[0] - r[2], r[1] - r[3]))
-            tgt = (r[0] + r[2] * math.cos(th), r[1] + r[3] * math.sin(th))
-        if cur is None:
-            vis0 = t0
-            acts.append((t0, t0, lambda u, p=tgt: p))
-        else:
-            ts = max(prev_end - 0.05, t0 - mv)
-            acts.append((ts, t0, hand_move(cur, tgt, rnd)))
-        cur, t = tgt, t0
-        for k, r in enumerate(rings):
-            if k:
-                th = on_ring(r, cur)
-                q = (r[0] + r[2] * math.cos(th), r[1] + r[3] * math.sin(th))
-                acts.append((t, t + d, hand_move(cur, q, rnd)))
-                t += d
-            f = hand_circle(r, th, rnd)
-            acts.append((t, t + c, f))
-            cur, t = f(1.0), t + c
-        prev_end = t1
+            if c >= 0.6:
+                cur = tgt
+                for k, r in enumerate(rings):
+                    if k:
+                        th = on_ring(r, cur)
+                        t = go(t, (r[0] + r[2] * math.cos(th), r[1] + r[3] * math.sin(th)), d)
+                    f = hand_circle(r, th, rnd)
+                    acts.append((t, t + c, f))
+                    cur, t = f(1.0), t + c
         nxt = segs[i + 1][0] if i + 1 < len(segs) else None
-        if nxt is None or nxt - t1 > 1.0:
-            shown.append((vis0, t1))
-            cur = None
-    lines, j, last = ['0.0000 overlay@p x -200, overlay@p y -200;'], 0, None
-    for v0, v1 in shown:
-        for fr in range(int(math.ceil(v0 * FPS - 1e-6)), int(math.ceil(v1 * FPS - 1e-6))):
-            t = fr / FPS
-            while j + 1 < len(acts) and acts[j + 1][0] <= t:
-                j += 1
-            a0, a1, f = acts[j]
-            x, y = f(1.0 if a1 <= a0 else (t - a0) / (a1 - a0))
-            wx, wy = tremor(t, ph)
-            x, y = round(x + wx - DOT / 2, 1), round(y + wy - DOT / 2, 1)
-            if (x, y) != last:
-                lines.append(f'{t:.4f} overlay@p x {x}, overlay@p y {y};')
-                last = (x, y)
-        lines.append(f'{v1:.4f} overlay@p x -200, overlay@p y -200;')
-        last = None
+        if nxt is None:                  # back to the corner before the slide ends
+            back = mdur(pos(t1), home)
+            go(min(t1 + 0.1, dur - back - 0.05), home, until=dur)
+        elif nxt - t1 > park:            # a longer pause: rest in the corner
+            go(t1 + 0.2, home)
+
+    lines, j, last = [], 0, None
+    for fr in range(nframes):
+        t = fr / FPS
+        while j + 1 < len(acts) and acts[j + 1][0] <= t:
+            j += 1
+        a0, a1, f = acts[j]
+        x, y = f(1.0 if a1 <= a0 else min(1.0, (t - a0) / (a1 - a0)))
+        fade = min(1.0, t / 0.3, max(0.0, dur - t) / 0.3)   # no tremor at the slide boundaries
+        wx, wy = tremor(t, ph)
+        x, y = round(x + fade * wx - DOT / 2, 1), round(y + fade * wy - DOT / 2, 1)
+        if (x, y) != last:
+            lines.append(f'{t:.4f} overlay@p x {x}, overlay@p y {y};')
+            last = (x, y)
     return '\n'.join(lines) + '\n'
 
 
@@ -1462,7 +1484,7 @@ def render_clip(job):
     ins = ['-loop', '1', '-framerate', FPS, '-i', png]
     if style in DOT_STYLES:
         cmdf = out.with_suffix('.cmd')
-        cmdf.write_text(dot_cmds(segs))
+        cmdf.write_text(dot_cmds(segs, nframes, dot_home(g)))
         ins += ['-loop', '1', '-framerate', FPS, '-i', dot]
         graph = (','.join(f) + f",sendcmd=f='{cmdf.name}'[bg];"
                  f'[bg][1:v]overlay@p=x=-200:y=-200:format=yuv444,format=yuv420p[v]')
@@ -2179,8 +2201,8 @@ def run_deck():
     jobs = []
     for it in items:
         key = hsh(fhash(it['png']), json.dumps(it['segs']), it['nframes'], W, H, FPS, venc, BG, HAND,
-                  *[E(k) for k in ('STYLE', 'HL_PAD', 'HL_COLOR', 'HL_FILL', 'HL_T', 'SPOT_A', 'DOT_MOVE',
-                                   'DOT_SIZE', 'CQ', 'CRF')])
+                  *[E(k) for k in ('STYLE', 'HL_PAD', 'HL_COLOR', 'HL_FILL', 'HL_T', 'SPOT_A', 'DOT_MOVE', 'DOT_PARK',
+                                   'DOT_SIZE', 'AVATAR', 'AVATAR_POS', 'CQ', 'CRF')])
         jobs.append((it['png'], it['segs'], it['nframes'], cdir / f"s{it['idx']:03d}_{key}.mp4", g, venc, dot))
     tick = progress(len(jobs), 'clips')
 
