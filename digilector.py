@@ -63,9 +63,10 @@ Environment variables (default in brackets):
     AVATAR_FADE (0.4): where one piece ends and the next begins, the one fades into the other within
       this many seconds, in the pause around the cut (0: hard cut)
     AVATAR_GLANCE (1): the prompt of a piece in which the narration names a component (where the laser dot
-      circles it, in every style) asks for one short glance at the slide, with the eyes only (the node
+      circles it, in every style) asks for one look towards it on the slide: 1 with the eyes, the head
+      turning a little, for about a second; 2 clearer, eyes and head, a second or two; 0: off (the node
       titled "digilector prompt", else the only "prompt" input, else the text encoder of the positive
-      prompt); 0: off
+      prompt)
     AVATAR_SEED: every piece is animated with a seed of its own, from its speech and the photo (the same
       piece the same seed, so it stays cached; the inputs seed and noise_seed of the workflow); a number:
       another take of every piece; workflow: the seed saved in the workflow for all pieces
@@ -2198,13 +2199,29 @@ def avatar_seed():
     return s
 
 
-def avatar_glance(marks, p, times=False):
+GLANCE = {        # AVATAR_GLANCE: how clearly the person looks at the slide (eyes only was not followed)
+    '1': '{when}, they glance with their eyes towards {where}, where the slide is, look there for about a '
+         'second and then look straight back into the camera; the head turns only a little with the eyes.',
+    '2': '{when}, they turn their eyes and head towards {where}, where the slide is, look at it for a second or '
+         'two and then turn back to the camera.'}
+
+
+def glance_level():
+    """AVATAR_GLANCE -> '0' (no look at the slide), '1' (default) or '2' (clearer), see GLANCE."""
+    v = (E('AVATAR_GLANCE') or '1').strip()
+    if v not in ('0', *GLANCE):
+        die(f"AVATAR_GLANCE must be 0, 1 or 2, not {E('AVATAR_GLANCE')!r}")
+    return v
+
+
+def avatar_glance(marks, p, times=False, level='1'):
     """What the prompt of avatar piece p adds where the narration names a component in it (marks: (time, box)
-    in the video): once, as it names the first one, the person glances at the slide for a moment - the eyes
-    only, slightly, towards the component as seen from the corner of the avatar - and straight back into the
-    camera. The moment as a time code if the prompt can say when (times: MiniMax H3), else early on, about
-    halfway through or towards the end of the piece -> (sentence, short note for avatar.tsv), ('', '') if the
-    piece names none."""
+    in the video): once, as it names the first one, the person looks towards the slide - towards the
+    component as seen from the corner of the avatar - and back into the camera, as clearly as level says
+    (GLANCE). Not right at the cut, where the piece starts (MiniMax H3: from the photo), and early enough to
+    be back at its end: from 0.8 s on, up to 1.5 s before the end. The moment as a time code if the prompt
+    can say when (times: MiniMax H3), else early on, about halfway through or towards the end of the piece
+    -> (sentence, short note for avatar.tsv), ('', '') if the piece names none."""
     t0, t1 = p['frame'] / FPS, (p['frame'] + p['n']) / FPS
     t, b = next(((t, b) for t, b in marks if t0 <= t < t1), (None, None))
     if t is None:
@@ -2215,18 +2232,16 @@ def avatar_glance(marks, p, times=False):
     dx, dy = (b[0] + b[2]) / 2 - fx, (b[1] + b[3]) / 2 - fy
     side = 'left' if dx < 0 else 'right'
     if abs(dy) < 0.4 * abs(dx):
-        where = f'the {side} of the frame'
+        where = f'the {side} of the image'
     elif abs(dx) < 0.4 * abs(dy):
-        where = f"the {'top' if dy < 0 else 'bottom'} of the frame"
+        where = f"the {'top' if dy < 0 else 'bottom'} of the image"
     else:
-        where = f"the {'upper' if dy < 0 else 'lower'} {side} of the frame"
-    u = t - t0
+        where = f"the {'upper' if dy < 0 else 'lower'} {side} of the image"
+    u = min(max(t - t0, 0.8), max(0.8, t1 - t0 - 1.5))
     r = u / max(1e-6, t1 - t0)
     when = (f'At {int(u // 60):02d}:{u % 60:06.3f}' if times else
             'Early on' if r < 0.3 else 'About halfway through' if r < 0.7 else 'Towards the end')
-    return (f'{when}, just for a moment, they glance with their eyes only, slightly towards {where}, and '
-            'straight back into the camera, without turning the head: a small, subtle movement.',
-            f'{when[0].lower()}{when[1:]}: {where}')
+    return GLANCE[level].format(when=when, where=where), f'{when[0].lower()}{when[1:]}: {where}'
 
 
 def with_glance(text, s):
@@ -2250,8 +2265,8 @@ def make_avatar(look, items, narration, work, wfl):
     d = work / 'avatar'
     d.mkdir(exist_ok=True)
     pkey = look['pkey']
-    glance = E('AVATAR_GLANCE', '1') == '1'
-    marks = [(it['start'] + t, box) for it in items for t, box, _ in dot_targets(it)] if glance else []
+    level = glance_level()
+    marks = [(it['start'] + t, box) for it in items for t, box, _ in dot_targets(it)] if level != '0' else []
     glance = bool(marks)
     if glance and not wfl['txt']:
         log('   AVATAR_GLANCE: the workflow has no prompt to tell the avatar to glance at the slide '
@@ -2259,7 +2274,7 @@ def make_avatar(look, items, narration, work, wfl):
         glance = False
     base = avatar_seed() if wfl['seeds'] else None
     for p in pieces:
-        p['glance'], p['look'] = avatar_glance(marks, p, wfl['profile']['times']) if glance else ('', '')
+        p['glance'], p['look'] = avatar_glance(marks, p, wfl['profile']['times'], level) if glance else ('', '')
         p['key'] = hsh(wkey, pkey, hashlib.sha1(p['pcm']).hexdigest(), *[p['glance']] * bool(p['glance']),
                        *(['seed', base] if base is not None else []))
         p['seed'] = int(p['key'], 16) % 2_000_000_000 if base is not None else None   # room for seed + segment
@@ -2444,6 +2459,7 @@ def run_deck():
         seconds('AVATAR_CHUNK', 0)
         seconds('AVATAR_FADE', 0)
         avatar_seed()
+        glance_level()
         look = avatar_photo(Path(E('AVATAR')).expanduser().resolve())
         log(f"   avatar: {workflow_path().name}" + (f" ({prof['name']})" if prof['name'] else ''))
         if look['screen']:

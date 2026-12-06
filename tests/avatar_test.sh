@@ -274,7 +274,8 @@ EOF
 # names a component during the piece (t_named of demo_digilector/dot.tsv, a run with the laser dot) - before
 # what the prompt says about the end of the clip, else at its end; towards the left, where the slide is as
 # seen from the avatar in the bottom right corner; with times at the moment the piece names the first one
-# (a time code from the start of the piece) - and avatar.tsv notes it; pieces with a glance and without
+# (a time code from the start of the piece, at least 0.8 s after it and 1.5 s before its end) - and
+# avatar.tsv notes it; pieces with a glance and without
 glances() {
   python3 - "$LOG" "$MARK" "$@" <<'EOF'
 import json, re, sys
@@ -285,17 +286,17 @@ orig = json.load(open(wf, encoding='utf-8'))[node]['inputs'][inp]
 rows = [r.split('\t') for r in open('demo_digilector/avatar.tsv', encoding='utf-8').read().splitlines()[1:]]
 dot = [r.split('\t') for r in open('demo_digilector/dot.tsv', encoding='utf-8').read().splitlines()[1:]]
 marks = [float(r[1]) for r in dot]
-glance = re.compile(r'(At (\d\d):(\d\d\.\d\d\d)|Early on|About halfway through|Towards the end), just for a '
-                    r'moment, they glance with their eyes only, slightly towards the (upper |lower )?left of the '
-                    r'frame, and straight back into the camera, without turning the head: a small, subtle '
-                    r'movement\.')
+glance = re.compile(r'(At (\d\d):(\d\d\.\d\d\d)|Early on|About halfway through|Towards the end), they glance '
+                    r'with their eyes towards the (upper |lower )?left of the image, where the slide is, look there '
+                    r'for about a second and then look straight back into the camera; the head turns only a little '
+                    r'with the eyes\.')
 bad, n = [], 0
 for piece, slide, t0, t1, key, note, seed in rows:
     want = [t for t in marks if float(t0) <= t < float(t1)]
     text = texts.get(f'digilector/{key}.wav')
     m = glance.search(text or '')
-    if m and bool(times) != bool(m.group(2)) or m and times and want and abs(
-            int(m.group(2)) * 60 + float(m.group(3)) - (want[0] - float(t0))) > 0.011:
+    if m and bool(times) != bool(m.group(2)) or m and times and want and abs(int(m.group(2)) * 60 + float(
+            m.group(3)) - min(max(want[0] - float(t0), 0.8), max(0.8, float(t1) - float(t0) - 1.5))) > 0.011:
         bad.append(f'piece {piece} ({t0}-{t1} s): the moment {m.group(1)!r}, named at {want}')
     i = orig.find('At the end')
     exp = orig if not m else orig[:i] + m.group() + ' ' + orig[i:] if i >= 0 else orig.rstrip() + ' ' + m.group()
@@ -616,6 +617,14 @@ expect "17 AVATAR_GLANCE=0: the pieces with a glance animated again without it, 
 dl run37 AVATAR=photo11.png STYLE=box COMFY_URL="http://127.0.0.1:$NP"
 expect "17 another style: the same glances, every piece from the cache" "0 True" \
   "$(q 'len(c)') $(cmp -s glance1.tsv demo_digilector/avatar.tsv && echo True)"
+dl run38 AVATAR=photo11.png AVATAR_GLANCE=2
+expect "17 AVATAR_GLANCE=2: the pieces with a glance animated again, with a clearer look, eyes and head" True \
+  "$(q 'len(prompts) == sum(1 for r in open("glance1.tsv").read().splitlines()[1:] if r.split("\t")[5]) > 0
+        and all("they turn their eyes and head towards the" in x["payload"]["texts"]["3"] for x in prompts)')"
+dl run38b AVATAR=photo11.png AVATAR_GLANCE=yes
+expect "17 neither 0, 1 nor 2: before the first stage" "1 True" \
+  "$((RC != 0)) $(grep -qF "AVATAR_GLANCE must be 0, 1 or 2, not 'yes'" run38b.log \
+  && ! grep -q 'reading PPTX' run38b.log && echo True)"
 dl run39 AVATAR=photo12.png STYLE=dot AVATAR_WORKFLOW=h3
 expect "17 MiniMax H3 digilector run" 0 "$RC"
 expect "17 MiniMax H3: before what the prompt says about the end of the clip, at the moment as a time code" True \

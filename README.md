@@ -266,7 +266,7 @@ All options are environment variables (full list in the header of `digilector.py
 | `AVATAR_OFFSET` | `0` | show the avatar this many seconds later than the speech (negative: earlier); default: as in the video the workflow saves (H3: its `audio_offset_frames`) |
 | `AVATAR_FADE` | `0.4` | where one piece ends and the next begins, the one fades into the other within this many seconds, in the pause there; `0`: hard cut |
 | `AVATAR_KEY` | `auto` | a photo with a transparent background is animated in front of a green screen (blue if the person shows green) that is keyed out again: `auto`, `green`, `blue`, `off` (the photo as it is) |
-| `AVATAR_GLANCE` | `1` | in a piece in which the narration names a component (where the laser dot circles it, in every style), the prompt asks the person for one short glance at the slide, with the eyes only; `0`: the prompts as they are |
+| `AVATAR_GLANCE` | `1` | in a piece in which the narration names a component (where the laser dot circles it, in every style), the prompt asks the person to look towards it once: `1` with the eyes, the head turning a little, for about a second; `2` clearer, eyes and head, a second or two; `0`: the prompts as they are |
 | `AVATAR_SEED` | – | every piece is animated with a seed of its own, from its speech and the photo; a number: another take of every piece; `workflow`: the seed saved in the workflow for all pieces |
 | `COMFY_RELEASE` | `1` | unload ComfyUI's models afterwards; `0` keeps them loaded |
 | `DEBUG` / `STOP_AFTER` | `0` / – | debug images / stop after `extract`, `map` or `tts` |
@@ -319,12 +319,14 @@ the corner, as before.
 
 **A glance at the slide:** the prompt of every piece in which the narration names a component – where
 the laser dot circles it, in every style, so that another style needs no new avatar – gets one more
-sentence: once, as the first one is named, the person glances at the slide for a moment – with the eyes
-only, slightly, towards the component as seen from the corner of the avatar – and straight back into the
-camera, without turning the head. MiniMax H3 gets the moment as a time code (its prompts know them),
-other models only early on, about halfway through or towards the end of the piece. How closely it is
-followed is up to the model. `avatar.tsv` in the work folder lists the pieces with a glance;
-`AVATAR_GLANCE=0` leaves the prompts as they are.
+sentence: once, as the first one is named, the person glances towards the slide – towards the component
+as seen from the corner of the avatar – with the eyes, the head turning only a little, looks there for
+about a second and straight back into the camera. MiniMax H3 gets the moment as a time code (its prompts
+know them; not in the first 0.8 s, where a piece starts from the photo, and 1.5 s before its end at the
+latest), other models only early on, about halfway through or towards the end of the piece. How
+closely it is followed is up to the model: `AVATAR_GLANCE=2` asks for a clearer look with eyes and head,
+`0` leaves the prompts as they are (asked for the eyes alone, the models did not look at all).
+`avatar.tsv` in the work folder lists the pieces with a glance; a change only animates those again.
 
 **Every piece a take of its own:** the workflows come with a fixed seed (42), so every piece would start
 from the same noise and with the same movements. digilector gives every piece a seed of its own, derived

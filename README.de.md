@@ -276,7 +276,7 @@ Alle Optionen sind Umgebungsvariablen (vollständige Liste im Kopf von `digilect
 | `AVATAR_OFFSET` | `0` | den Avatar so viele Sekunden später als die Sprache zeigen (negativ: früher); ohne Angabe wie im Video, das der Workflow speichert (H3: sein `audio_offset_frames`) |
 | `AVATAR_FADE` | `0.4` | wo ein Stück endet und das nächste beginnt, blendet das eine in so vielen Sekunden in das andere über, in der Pause dort; `0`: harter Schnitt |
 | `AVATAR_KEY` | `auto` | ein Foto mit transparentem Hintergrund wird vor einem Greenscreen animiert (blau, wenn die Person Grün zeigt), der wieder herausgerechnet wird: `auto`, `green`, `blue`, `off` (das Foto, wie es ist) |
-| `AVATAR_GLANCE` | `1` | in einem Stück, in dem der Sprechertext eine Komponente nennt (wo der Laserpunkt sie umkreist, in jedem Stil), bittet der Prompt die Person um einen kurzen Blick zur Folie, nur mit den Augen; `0`: die Prompts, wie sie sind |
+| `AVATAR_GLANCE` | `1` | in einem Stück, in dem der Sprechertext eine Komponente nennt (wo der Laserpunkt sie umkreist, in jedem Stil), bittet der Prompt die Person, einmal dorthin zu schauen: `1` mit den Augen, der Kopf dreht sich ein wenig mit, etwa eine Sekunde; `2` deutlicher, Augen und Kopf, ein bis zwei Sekunden; `0`: die Prompts, wie sie sind |
 | `AVATAR_SEED` | – | jedes Stück wird mit einem eigenen Seed animiert, aus seiner Sprache und dem Foto; eine Zahl: eine neue Fassung jedes Stücks; `workflow`: der im Workflow gespeicherte Seed für alle Stücke |
 | `COMFY_RELEASE` | `1` | Modelle von ComfyUI danach entladen; `0` lässt sie geladen |
 | `DEBUG` / `STOP_AFTER` | `0` / – | Debug-Bilder / nach `extract`, `map` oder `tts` anhalten |
@@ -330,12 +330,14 @@ wie es ist. Ein JPG oder ein PNG ohne Transparenz behält wie bisher seinen Hint
 
 **Ein Blick zur Folie:** Der Prompt jedes Stücks, in dem der Sprechertext eine Komponente nennt – wo der
 Laserpunkt sie umkreist, in jedem Stil, damit ein anderer Stil keinen neuen Avatar braucht –, bekommt einen
-Satz dazu: Einmal, wenn die erste genannt wird, blickt die Person für einen Moment zur Folie – nur mit den
-Augen, ein wenig, in Richtung der Komponente, von der Ecke des Avatars aus gesehen – und gleich wieder in
-die Kamera, ohne den Kopf zu drehen. MiniMax H3 bekommt den Zeitpunkt als Zeitmarke (seine Prompts kennen
-sie), andere Modelle nur früh, etwa in der Mitte oder gegen Ende des Stücks. Wie genau das befolgt wird,
-liegt am Modell. `avatar.tsv` im Arbeitsordner listet die Stücke mit Blick; `AVATAR_GLANCE=0` lässt die
-Prompts, wie sie sind.
+Satz dazu: Einmal, wenn die erste genannt wird, blickt die Person zur Folie – in Richtung der Komponente,
+von der Ecke des Avatars aus gesehen –, mit den Augen, der Kopf dreht sich nur ein wenig mit, schaut etwa
+eine Sekunde dorthin und dann wieder in die Kamera. MiniMax H3 bekommt den Zeitpunkt als Zeitmarke (seine
+Prompts kennen sie; nicht in den ersten 0,8 s, in denen ein Stück vom Foto ausgeht, und spätestens 1,5 s
+vor seinem Ende), andere Modelle nur früh, etwa in der Mitte oder gegen Ende des Stücks. Wie genau das
+befolgt wird, liegt am Modell: `AVATAR_GLANCE=2` bittet um einen deutlicheren Blick mit Augen und Kopf, `0`
+lässt die Prompts, wie sie sind (nur um die Augen gebeten, schauten die Modelle gar nicht). `avatar.tsv` im
+Arbeitsordner listet die Stücke mit Blick; eine Änderung animiert nur diese neu.
 
 **Jedes Stück eine eigene Fassung:** Die Workflows haben einen festen Seed (42), damit finge jedes Stück
 mit demselben Rauschen und denselben Bewegungen an. digilector gibt jedem Stück einen eigenen Seed, aus
