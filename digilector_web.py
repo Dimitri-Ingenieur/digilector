@@ -928,6 +928,14 @@ class Server(ThreadingHTTPServer):
     request_queue_size = 64
     address_family = socket.AF_INET6 if ':' in HOST else socket.AF_INET
 
+    def handle_error(self, request, client_address):
+        """A browser that drops a connection - a tab closed or reloaded, a download or upload broken off, an idle
+        keep-alive connection closed with a reset - is no error of the service: no traceback for it, the
+        traceback of anything else as before."""
+        if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError, socket.timeout)):
+            return
+        super().handle_error(request, client_address)
+
 
 def shutdown(*_):
     """Ctrl+C, SIGTERM and the end of the SSH session: stop the running digilector cleanly (it stops the

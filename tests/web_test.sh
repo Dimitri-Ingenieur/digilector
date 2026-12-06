@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Test of the web interface without GPU or network: digilector_web.py against a fake audilekt
 # (tests/fake_speech_server.py with the voices test and anna), a fake ComfyUI (tests/fake_comfy_server.py)
-# and without LLM (keyword matching). Uploads, checks of the settings, a job with speaker text (one
-# sentence contains WARNME, which the fake flags), downloads, the flagged sentence again, avatar video
-# and photo (LongCat and MiniMax H3), shared cache, queue, cancel, delete, a restart of the service and
-# the end of the SSH session. A sentence with SLOWME keeps the fake busy for 60 s.
+# and without LLM (keyword matching). Connections the browser drops, uploads, checks of the settings,
+# a job with speaker text (one sentence contains WARNME, which the fake flags), downloads, the flagged
+# sentence again, avatar video and photo (LongCat and MiniMax H3), shared cache, queue, cancel, delete,
+# a restart of the service and the end of the SSH session. A sentence with SLOWME keeps the fake busy
+# for 60 s.
 #   tests/web_test.sh [output_dir]
 # Ports: SPEECH_PORT (18190), WEB_PORT (18191), COMFY_PORT (18192), FREE_PORT (18199, must stay unused:
 # the LLM URL).
@@ -184,6 +185,30 @@ expect "1 config: title, upload limit, TTS" "('digilector test', 1.0, 'speech')"
   "$(val "d['title'], d['max_upload_mb'], d['tts']")"
 expect "1 voices, state of audilekt, LLM and ComfyUI" "(['test', 'anna'], 'off', 'down', 'up')" \
   "$(state "s['voices'], s['tts']['state'], s['llm'], s['comfy']")"
+# connections a browser drops with a reset: idle after a response, before a request, during an upload
+python3 - "$WP" <<'EOF'
+import socket, struct, sys
+port = int(sys.argv[1])
+
+
+def reset(s):
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+    s.close()
+
+
+s = socket.create_connection(('127.0.0.1', port))
+s.sendall(b'GET /health HTTP/1.1\r\nHost: test\r\n\r\n')
+s.recv(4096)
+reset(s)
+reset(socket.create_connection(('127.0.0.1', port)))
+s = socket.create_connection(('127.0.0.1', port))
+s.sendall(b'PUT /api/uploads?name=deck.pptx HTTP/1.1\r\nHost: test\r\nContent-Length: 500000\r\n\r\n' + b'x' * 1000)
+reset(s)
+EOF
+sleep 0.5
+req GET /health
+expect "1 connections dropped by the browser: still serving" healthy "$(val "d['status']")"
+check "1 no traceback for them" "! grep -q Traceback web.out"
 
 echo "== 2 uploads and settings"
 echo "no deck" > notes.doc
