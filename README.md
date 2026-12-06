@@ -31,10 +31,12 @@ your own machine and only talks to services on localhost or your LAN.
   slide image. Without an LLM, keyword matching takes over.
 - **Precise geometry:** single bullets (also when they wrap), table rows, pictures, charts and
   shapes inside (scaled) groups – taken from the rendered page, not guessed.
-- **Highlight styles:** box, spotlight, moving laser dot, box + dot, or spotlight + dot. The dot moves like a
-  hand-held pointer: in arcs, with a slight tremor, and on a diagram or picture it circles one component
-  after the other (the shapes of a group, or the parts it finds in a picture). It never disappears: it starts
-  and ends every slide in the top left corner and rests there during longer pauses (`DOT_PARK`, 2.5 s).
+- **Highlight styles:** box, spotlight, moving laser dot, box + dot, or spotlight + dot. The laser dot
+  draws one calm path through the whole video: when the narration names a component, it moves there and
+  circles it once – in a schema or chart the labeled part the sentence names (a shape of a group, or text
+  of a vector graphic or chart such as a legend entry) – and otherwise it stands still, across slide
+  changes too. No tremor, no jumps, no resting corner; it appears with its first loop. What it circled and
+  when: `dot.tsv` in the work folder.
 - **Manual control:** markers in the speaker text override the automatic matching.
 - **Exact sync:** sentence-level TTS, frame-accurate audio/video, subtitles (SRT + MP4 track),
   loudness normalization.
@@ -127,6 +129,7 @@ audilekt accepts that only from localhost or with its token (`TTS_API_KEY`).
 tests/smoke_test.sh            # builds examples/demo_deck.py and renders it with dummy audio
 tests/speech_test.sh           # the audilekt client against a fake audilekt and a fake LLM
 tests/avatar_test.sh           # the photo avatar against a fake ComfyUI
+tests/dot_test.sh              # the laser dot, frame by frame
 tests/web_test.sh              # the web interface against a fake audilekt and a fake ComfyUI
 ```
 
@@ -494,7 +497,7 @@ disappears when it ends.
 | `LLM server exited … out of memory` | another GPU service holds the VRAM (after `audilekt is busy` the TTS model is still loaded) |
 | `… URL … is not local` | the URL points to the internet; use a local service |
 | `LibreOffice produced no PDF` | another soffice instance is running |
-| wrong highlights | check `mapping.tsv` and the debug images, set markers, try `LLM_VISION=1` |
+| wrong highlights | check `mapping.tsv` and the debug images, set markers, try `LLM_VISION=1`; the laser dot: `dot.tsv` |
 | `digilector: port 8091 on …: Address already in use` | the web interface runs already, or another program uses the port: set `WEB_PORT` |
 | `no ComfyUI answers at …` | ComfyUI is not running and `COMFY_SERVER` is empty: start ComfyUI or set `COMFY_SERVER` |
 | `ComfyUI refused the workflow …: … does not exist` / `… may not be installed` | a node pack is missing, digilector names it: "LongCat Avatar Native" or comfyui-h3-audio-drive-auto, for `MiniMaxH3…` update ComfyUI; restart ComfyUI afterwards |

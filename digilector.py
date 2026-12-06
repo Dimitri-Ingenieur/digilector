@@ -44,7 +44,8 @@ Environment variables (default in brackets):
     LLM_VISION (0)  LLM_NOTHINK (1)
   STYLE (box): box | spot | dot | both | spotdot (spotlight and laser dot)
     HL_COLOR (0xE53935)  HL_FILL (0xFFEB3B@0.22, empty = off)  HL_T (5)  HL_PAD (10)
-    SPOT_A (0.45)  HL_LEAD (0.15)  HL_HOLD (0.3)  DOT_MOVE (0.35)  DOT_SIZE (44)  DOT_PARK (2.5)
+    SPOT_A (0.45)  HL_LEAD (0.15)  HL_HOLD (0.3)  DOT_SIZE (44)
+    DOT_MOVE (0.35): shortest time of a move of the laser dot (a longer way takes longer, at most 1.3 s)
   PAUSE_START (0.5) PAUSE_SENT (0.35) PAUSE_END (0.8) EMPTY_DUR (3.0)
   VENC (auto): auto | h264_nvenc | libx264   CQ (23)  CRF (20)
   SUBS (soft): soft | burn | off   SUB_LANG (ger)   LOUDNORM (1)
@@ -81,7 +82,6 @@ import json
 import math
 import mimetypes
 import os
-import random
 import re
 import secrets
 import shutil
@@ -877,15 +877,19 @@ CUES = {'picture': ('bild', 'abbildung', 'foto', 'grafik', 'schema', 'skizze', '
         'table': ('tabelle', 'table'), 'row': ('tabelle', 'table')}
 
 
+WORD = re.compile(r'\d+(?:[.,]\d+)?|[^\W\d_]+')
+
+
+def word_key(w):
+    """Key of a lower case word for keyword matching: a number as it is, a word by its first 6 letters; None for
+    short words and stop words."""
+    if w[0].isdigit():
+        return w.replace(',', '.') if len(w) >= 2 else None
+    return w[:6] if len(w) >= 3 and w not in STOP else None
+
+
 def keys(s):
-    out = set()
-    for w in re.findall(r'\d+(?:[.,]\d+)?|[^\W\d_]+', s.lower()):
-        if w[0].isdigit():
-            if len(w) >= 2:
-                out.add(w.replace(',', '.'))
-        elif len(w) >= 3 and w not in STOP:
-            out.add(w[:6])
-    return out
+    return {k for k in map(word_key, WORD.findall(s.lower())) if k}
 
 
 def lex_map(els, sents):
@@ -1293,12 +1297,13 @@ def venc_args(v, still=True):
 
 
 DOT = int(E('DOT_SIZE', '44'))
+DOT_OFF = -(DOT + 40)                    # position of the dot while it is not shown
 
 
 def make_dot(work):
     p = work / f'dot_{DOT}.png'
     if not p.exists():
-        c, d = DOT / 2, f'hypot(X-{DOT / 2},Y-{DOT / 2})'
+        d = f'hypot(X-{DOT / 2},Y-{DOT / 2})'
         core, outer, fade = DOT * 0.18, DOT * 0.48, DOT * 0.11
         run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i', f'color=c=black@0:s={DOT}x{DOT},format=rgba',
              '-vf', f"geq=r='255':g='235*clip(({core}-{d})/{core},0,1)':b='235*clip(({core}-{d})/{core},0,1)':"
@@ -1308,166 +1313,261 @@ def make_dot(work):
 
 
 DOT_STYLES = ('dot', 'both', 'spotdot')
-HAND = 'hand2'                           # version of the pointer motion, part of the clip cache key
 
 
-def anchor(seg):
-    """Where the dot rests on a text element: left of it, vertically centered (dot center)."""
-    x0, y0, x1, y1 = seg[2]
-    if seg[3] in ('par', 'text', 'title', 'row'):
-        return max(4 + DOT / 2, x0 - 8), (y0 + y1) / 2
-    return (x0 + x1) / 2, (y0 + y1) / 2
+def word_at(s, ks):
+    """Where in sentence s (0..1) the first word with one of the keys ks stands, None if none does."""
+    low = s.lower()
+    for m in WORD.finditer(low):
+        if word_key(m.group()) in ks:
+            return m.start() / max(1, len(low))
+    return None
 
 
-def min_jerk(u):
-    """Speed profile of a hand reaching for a target: smooth start, smooth stop."""
-    u = min(1.0, max(0.0, u))
-    return u * u * u * (10 - 15 * u + 6 * u * u)
+def dot_targets(it):
+    """What the laser dot circles on a slide, and when: [(local time, box, text)]. A sentence that turns to
+    another element (as the LLM or the keywords matched it) names that element - in a schema or chart the
+    label whose words it uses, if it uses any (a text box of the schema, or text of a vector graphic as the
+    PDF has it), else the schema as a whole; a sentence that stays with a schema can name another of its
+    labels. The loop starts as the sentence says the first word of it (from its position in the sentence),
+    otherwise as the sentence starts. Sentences that stay with what was shown last leave the dot where it is."""
+    els = it['els']
+
+    def inside(b, c):
+        x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        return c[0] <= x <= c[2] and c[1] <= y <= c[3]
+
+    def area(b):
+        return (b[2] - b[0]) * (b[3] - b[1])
+    texts = [e['box'] for e in els if e['kind'] in ('title', 'text', 'par', 'row')]
+    diagrams = [e['box'] for e in els if e['kind'] in DIAGRAMS]
+    units = [(e['text'], e['box']) for e in els] + [
+        (ln['raw'], ln['b']) for ln in it.get('plines', [])
+        if any(inside(ln['b'], d) for d in diagrams) and not any(inside(ln['b'], t) for t in texts)]
+    uk = [keys(t) for t, _ in units]
+    df = {}
+    for ks in uk:
+        for k in ks:
+            df[k] = df.get(k, 0) + 1
+    lead = float(E('HL_LEAD', '0.15'))
+    out, prev, last = [], 0, -1
+    for (txt, _), m, (t0, t1) in zip(it['sents'], it['map'], it['times']):
+        if not m or m > len(els):
+            prev, last = 0, -1
+            continue
+        e, sk, u = els[m - 1], keys(txt), m - 1
+        if e['kind'] in DIAGRAMS:            # a label inside the schema that the sentence names
+            best = 0.9
+            for j, (_, b) in enumerate(units):
+                if j == m - 1 or not inside(b, e['box']) or j < len(els) and els[j]['kind'] not in ('text', 'par',
+                                                                                                   'row'):
+                    continue
+                sc = sum(math.log(1 + len(units) / df[k]) for k in sk & uk[j])
+                if sc > best:
+                    u, best = j, sc
+        new = u != last and (m != prev or u != m - 1)
+        prev = m
+        if not new:
+            continue
+        last, box = u, units[u][1]
+        if u != m - 1:                       # the component of the schema that carries the label
+            own = [p for p in e.get('parts', []) if p[0] - 6 <= box[0] and p[1] - 6 <= box[1]
+                   and p[2] + 6 >= box[2] and p[3] + 6 >= box[3] and area(p) <= 0.25 * area(e['box'])]
+            if own:
+                box = min(own, key=area)
+        w = word_at(txt, sk & uk[u]) or 0.0
+        out.append((round(max(0.0, t0 + (t1 - t0) * w - lead), 3), [round(v, 1) for v in box], units[u][0]))
+    return out
 
 
-def hand_move(p, q, rnd):
-    """Path p -> q in a slight arc, as a wrist turns rather than slides."""
-    dx, dy = q[0] - p[0], q[1] - p[1]
-    bend = rnd.choice((-1, 1)) * rnd.uniform(0.06, 0.16)
-    cx, cy = (p[0] + q[0]) / 2 - dy * bend, (p[1] + q[1]) / 2 + dx * bend
-
-    def f(u):
-        e = min_jerk(u)
-        return ((1 - e) ** 2 * p[0] + 2 * (1 - e) * e * cx + e * e * q[0],
-                (1 - e) ** 2 * p[1] + 2 * (1 - e) * e * cy + e * e * q[1])
-    return f
-
-
-def ring(b, inside=False):
-    """Ellipse around a component (inside the box for a whole schema, the spotlight shows its edge)."""
-    w, h = b[2] - b[0], b[3] - b[1]
-    if inside:
-        rx, ry = w * 0.38, h * 0.38
-    else:
-        pad = max(8.0, DOT * 0.3)
-        rx, ry = w / 2 + pad, h / 2 + pad
-    return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, max(14.0, rx), max(14.0, ry)
-
-
-def hand_circle(r, th0, rnd):
-    """One loop around r, clockwise, evenly paced, a little irregular and not quite closed."""
-    cx, cy, rx, ry = r
-    ph, wob, sweep = rnd.uniform(0, 6.3), rnd.uniform(0.02, 0.05), 2 * math.pi * rnd.uniform(1.04, 1.12)
-    dx, dy = rnd.uniform(-0.06, 0.06) * rx, rnd.uniform(-0.06, 0.06) * ry
-
-    def f(u):
-        e = 0.65 * u + 0.35 * min_jerk(u)
-        th = th0 + sweep * e
-        k = 1 + wob * math.sin(2 * th + ph)
-        return cx + dx * e + rx * k * math.cos(th), cy + dy * e + ry * k * math.sin(th)
-    return f
-
-
-def on_ring(r, p):
-    """Angle of the point of ring r that faces p (where the hand starts circling)."""
-    return math.atan2((p[1] - r[1]) / r[3], (p[0] - r[0]) / r[2])
-
-
-def tremor(t, ph):
-    """Hand tremor and slow drift, a pixel or two."""
-    k = H / 1080
-    return (k * (0.7 * math.sin(8.2 * t + ph[0]) + 0.4 * math.sin(17.9 * t + ph[1]) + 1.4 * math.sin(1.3 * t + ph[2])),
-            k * (0.7 * math.sin(7.4 * t + ph[3]) + 0.4 * math.sin(19.3 * t + ph[4]) + 1.2 * math.sin(1.1 * t + ph[5])))
-
-
-def dot_home(g):
-    """Rest position of the dot (center): top left corner of the slide, top right if the avatar sits there."""
-    m = DOT * 0.9
-    if E('AVATAR') and E('AVATAR_POS', 'br') == 'tl':
-        return g['ox'] + g['sw'] - m, g['oy'] + m
-    return g['ox'] + m, g['oy'] + m
-
-
-def dot_cmds(segs, nframes, home):
-    """Laser dot guided like by hand, always visible: it starts and ends every slide in its rest corner
-    (so slide changes are seamless), moves in arcs between the elements, rests with a slight tremor on text,
-    circles the components of a schema, and goes back to the corner when nothing is talked about for a while."""
-    mv = float(E('DOT_MOVE', '0.35'))
-    park = float(E('DOT_PARK', '2.5'))
-    rnd = random.Random(hsh(HAND, json.dumps(segs)))
-    ph = [rnd.uniform(0, 6.3) for _ in range(6)]
-    nframes = int(nframes)
-    dur = nframes / FPS
-    acts = [(0.0, 0.0, lambda u, p=home: p)]   # (start, end, f(u)), in order of start
-
-    def pos(t):
-        for a0, a1, f in reversed(acts):
-            if a0 <= t:
-                return f(1.0 if a1 <= a0 else min(1.0, (t - a0) / (a1 - a0)))
-        return home
-
-    def mdur(p, q):
-        """A longer way takes a little longer, never a jump."""
-        return min(1.3, mv + 0.55 * math.hypot(q[0] - p[0], q[1] - p[1]) / H)
-
-    def go(ts, q, d=None, until=None):
-        """Move to q from wherever the dot is at ts (it may leave the previous action early)."""
-        ts = max(0.0, ts, acts[-1][0])
-        p = pos(ts)
-        d = mdur(p, q) if d is None else d
-        if until is not None:
-            d = max(0.0, min(d, until - ts))
-        acts.append((ts, ts + d, hand_move(p, q, rnd)))
-        return ts + d
-
-    for i, sg in enumerate(segs):
-        t0, t1, box, kind = sg[0], sg[1], sg[2], sg[3]
-        parts = sg[4] if len(sg) > 4 else []
-        rings = ([ring(b) for b in parts] or [ring(box, inside=True)]) if kind in DIAGRAMS else []
-        tgt = anchor(sg)
-        cur = pos(max(0.0, t0 - mv))
-        if rings:
-            r = rings[0]
-            th = on_ring(r, cur)
-            tgt = (r[0] + r[2] * math.cos(th), r[1] + r[3] * math.sin(th))
-        t = go(t0 - mdur(cur, tgt), tgt, until=dur)
-        if rings:
-            d = min(0.45, mv + 0.1)
-            span = t1 - t
-            n = max(1, min(len(rings), int((span + d) // (1.0 + d))))
-            if n < len(rings):           # too little time: the largest components, in their order
-                big = sorted(range(len(rings)), key=lambda j: -rings[j][2] * rings[j][3])[:n]
-                rings = [rings[j] for j in sorted(big)]
-            c = min(2.4, (span - (n - 1) * d) / n)
-            if c >= 0.6:
-                cur = tgt
-                for k, r in enumerate(rings):
-                    if k:
-                        th = on_ring(r, cur)
-                        t = go(t, (r[0] + r[2] * math.cos(th), r[1] + r[3] * math.sin(th)), d)
-                    f = hand_circle(r, th, rnd)
-                    acts.append((t, t + c, f))
-                    cur, t = f(1.0), t + c
-        nxt = segs[i + 1][0] if i + 1 < len(segs) else None
-        if nxt is None:                  # back to the corner before the slide ends
-            back = mdur(pos(t1), home)
-            go(min(t1 + 0.1, dur - back - 0.05), home, until=dur)
-        elif nxt - t1 > park:            # a longer pause: rest in the corner
-            go(t1 + 0.2, home)
-
-    lines, j, last = [], 0, None
-    for fr in range(nframes):
-        t = fr / FPS
-        while j + 1 < len(acts) and acts[j + 1][0] <= t:
+def along(pts, step):
+    """Points along the polyline pts, about step apart, its first and last point included."""
+    cum = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        cum.append(cum[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+    if cum[-1] <= 0:
+        return [pts[0]]
+    n, out, j = max(1, round(cum[-1] / step)), [], 0
+    for i in range(n + 1):
+        s = cum[-1] * i / n
+        while j + 2 < len(cum) and cum[j + 1] < s:
             j += 1
-        a0, a1, f = acts[j]
-        x, y = f(1.0 if a1 <= a0 else min(1.0, (t - a0) / (a1 - a0)))
-        fade = min(1.0, t / 0.3, max(0.0, dur - t) / 0.3)   # no tremor at the slide boundaries
-        wx, wy = tremor(t, ph)
-        x, y = round(x + fade * wx - DOT / 2, 1), round(y + fade * wy - DOT / 2, 1)
-        if (x, y) != last:
-            lines.append(f'{t:.4f} overlay@p x {x}, overlay@p y {y};')
-            last = (x, y)
-    return '\n'.join(lines) + '\n'
+        a, b, seg = pts[j], pts[j + 1], cum[j + 1] - cum[j]
+        u = (s - cum[j]) / seg if seg > 0 else 0.0
+        out.append((a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u))
+    return out
+
+
+def dot_ring(box, g):
+    """The loop of the dot around a box (dot centers about 2 px apart, clockwise from its left end, not closed):
+    a superellipse the same distance off the box on all sides - around a small compact box nearly a circle,
+    around a long or large one a rounded rectangle that keeps close to it; over a box that fills much of the
+    slide or is too wide or high to go around it. The dot stays fully on the slide."""
+    x0, y0, x1, y1 = box
+    cx, cy, w, h = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
+    pad = max(6.0, 0.25 * DOT)
+    A, B = w / 2 + pad, h / 2 + pad
+
+    def margin(n):                           # how far off the padded corners the loop |x/a|^n + |y/b|^n = 1 passes
+        lo, hi = 0.0, 4 * max(A, B)
+        for _ in range(50):
+            m = (lo + hi) / 2
+            lo, hi = (m, hi) if (A / (A + m)) ** n + (B / (B + m)) ** n > 1 else (lo, m)
+        return hi
+    want = min(1.5 * DOT, max(0.5 * DOT, 0.25 * min(A, B)))
+    lo, hi = 2.0, 6.0                        # the roundest loop (n = 2: an ellipse) that keeps that close
+    if margin(hi) >= want:
+        lo = hi
+    elif margin(lo) > want:
+        for _ in range(30):
+            n = (lo + hi) / 2
+            lo, hi = (n, hi) if margin(n) > want else (lo, n)
+        lo = hi
+    n = lo
+    m = margin(n)
+    a, b = A + m, B + m
+    if w * h > 0.25 * g['sw'] * g['sh'] or 2 * a > g['sw'] - DOT - 4 or 2 * b > g['sh'] - DOT - 4:
+        n, a, b = 2.0, 0.38 * w, 0.38 * h    # too large to go around on the slide: a loop over it
+    a, b = max(a, 0.7 * DOT), max(b, 0.7 * DOT)
+    lx0, lx1 = g['ox'] + DOT / 2 + 2, g['ox'] + g['sw'] - DOT / 2 - 2
+    ly0, ly1 = g['oy'] + DOT / 2 + 2, g['oy'] + g['sh'] - DOT / 2 - 2
+    raw = []
+    for i in range(1441):
+        th = math.pi + 2 * math.pi * i / 1440
+        c, s = math.cos(th), math.sin(th)
+        raw.append((min(lx1, max(lx0, cx + a * math.copysign(abs(c) ** (2 / n), c))),
+                    min(ly1, max(ly0, cy + b * math.copysign(abs(s) ** (2 / n), s)))))
+    return along(raw, 2.0)[:-1]
+
+
+def entry(ring, p):
+    """Index of the ring point where the dot coming from p joins the loop: where its straight way runs along
+    the loop (a tangent), so that it circles on without a kink."""
+    k = len(ring)
+    best, bi = -2.0, min(range(k), key=lambda i: (ring[i][0] - p[0]) ** 2 + (ring[i][1] - p[1]) ** 2)
+    if math.hypot(ring[bi][0] - p[0], ring[bi][1] - p[1]) < 4:
+        return bi
+    for i in range(k):
+        dx, dy = ring[i][0] - p[0], ring[i][1] - p[1]
+        tx, ty = ring[(i + 1) % k][0] - ring[i - 1][0], ring[(i + 1) % k][1] - ring[i - 1][1]
+        d, t = math.hypot(dx, dy), math.hypot(tx, ty)
+        if d > 0 and t > 0 and (dx * tx + dy * ty) / (d * t) > best + 1e-9:
+            best, bi = (dx * tx + dy * ty) / (d * t), i
+    return bi
+
+
+def dot_times(pts, iq, va, vl):
+    """When the dot passes the points pts, from rest to rest (seconds from the start): before point iq (the way
+    there) at up to va px/s, from it on (the loop) at up to vl; it gets up to speed within 0.3 s and slows down
+    within 0.4 s, at constant acceleration - no jerk at the start, no sudden stop."""
+    k = len(pts)
+    ds = [0.0] + [math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) for i in range(1, k)]
+    v, up = [0.0] * k, max(va, vl) / 0.3
+    for i in range(1, k):
+        v[i] = min(va if i < iq else vl, math.sqrt(v[i - 1] ** 2 + 2 * up * ds[i]))
+    v[-1] = 0.0
+    for i in range(k - 2, -1, -1):
+        v[i] = min(v[i], math.sqrt(v[i + 1] ** 2 + 2 * (va if i < iq else vl) / 0.4 * ds[i + 1]))
+    t = [0.0]
+    for i in range(1, k):
+        t.append(t[-1] + ds[i] / max(10.0, (v[i - 1] + v[i]) / 2))
+    return t
+
+
+def dot_plan(items, g, work=None):
+    """The laser dot over the whole video, one calm path. It fades in where it first circles something. When
+    the narration names the next component, it moves there in a straight line, joins the loop around it along
+    the loop, circles it once and stands still where the loop closed - without a tremor, across slide changes,
+    until the narration names the next one. A move fits into its slide and ends before the next one is due
+    (up to 1.6 times faster; else only the way there, else not at all). Returns at(t) - the dot center at time
+    t of the video, None before it appears - and the time it appears (None: never)."""
+    mv = float(E('DOT_MOVE', '0.35'))
+    trig = [(it['start'] + t, box, what, it) for it in items for t, box, what in dot_targets(it)]
+    moves, p, free, appear, rows = [], None, 0.0, None, []
+    for k, (T, box, text, it) in enumerate(trig):
+        s0, s1 = it['start'], it['start'] + it['dur']
+        limit = min(s1 - 0.05, trig[k + 1][0] - 0.1 if k + 1 < len(trig) else s1)
+        ring = dot_ring(box, g)
+        per = sum(math.hypot(ring[i][0] - ring[i - 1][0], ring[i][1] - ring[i - 1][1]) for i in range(len(ring)))
+        vl = per / min(3.0, max(1.5, 1.2 + 0.6 * per / H))
+        if p is None:                        # first appearance: at the left end of the loop
+            ways = [(ring + ring[:1], 0, vl), (ring[:1], 0, vl)]
+        else:
+            i = entry(ring, p)
+            q = ring[i]
+            d = math.hypot(q[0] - p[0], q[1] - p[1])
+            line = along([p, q], 2.0)[:-1] if d >= 4 else []
+            va = max(vl, d / max(0.15, min(1.3, mv + 0.55 * d / H) - 0.2))
+            ways = [(line + ring[i:] + ring[:i + 1], len(line), va)] + ([(line + [q], len(line), va)] if line else [])
+        s_min = max(free, s0)
+        done = None
+        for pts, iq, va in ways:
+            ts = dot_times(pts, iq, va, vl) if len(pts) > 1 else [0.0]
+            tq, tt = ts[iq], ts[-1]
+            if limit <= T or limit <= s_min or (p is None and limit - max(T, s_min) < 0.3):
+                break
+            f = max(1.0, (tt - tq) / (limit - T), tt / (limit - s_min))
+            if f <= 1.6:
+                what = 'loop' if pts is ways[0][0] else 'appear' if p is None else 'way'
+                done = (max(T - tq / f, s_min), [x / f for x in ts], pts, what)
+                break
+        if done is None:
+            rows.append((it['idx'], T, '', '', '', 'skipped', box, text))
+            continue
+        S, ts, pts, what = done
+        if p is None:
+            appear = max(s0, S - 0.3)
+        moves.append((S, ts, pts))
+        p, free = pts[-1], S + ts[-1]
+        rows.append((it['idx'], T, S, S + ts[iq], free, what, box, text))
+    if work is not None:                     # what the dot circled and when (seconds of the video)
+        write_atomic(work / 'dot.tsv', 'slide\tt_named\tt_move\tt_loop\tt_still\tdone\tbox\ttext\n' + ''.join(
+            '\t'.join([str(s), *[f'{x:.3f}' if x != '' else '' for x in (T, S, L, F)], what,
+                       ','.join(f'{v:.0f}' for v in box), re.sub(r'\s+', ' ', text)[:60]]) + '\n'
+            for s, T, S, L, F, what, box, text in rows))
+    starts = [m[0] for m in moves]
+
+    def at(t):
+        if appear is None or t < appear:
+            return None
+        k = bisect.bisect_right(starts, t) - 1
+        if k < 0:
+            return moves[0][2][0]
+        s, ts, ps = moves[k]
+        u = t - s
+        if u >= ts[-1]:
+            return ps[-1]
+        j = bisect.bisect_right(ts, u)
+        a = (u - ts[j - 1]) / (ts[j] - ts[j - 1])
+        return ps[j - 1][0] + (ps[j][0] - ps[j - 1][0]) * a, ps[j - 1][1] + (ps[j][1] - ps[j - 1][1]) * a
+    return at, appear
+
+
+def dot_cmds(at, it):
+    """sendcmd lines of one slide clip: the dot (overlay@p) frame by frame, and while it moves two fainter
+    copies a third and two thirds of a frame behind it (overlay@q1, @q2: motion blur); None if it is not shown."""
+    lines, last, seen = [], {}, False
+    for f in range(int(it['nframes'])):
+        t = it['start'] + f / FPS
+        p = at(t)
+        pos = {'p': p, 'q1': None, 'q2': None}
+        if p is not None:
+            seen, b = True, at(t - 1 / FPS)
+            if b is not None and math.hypot(p[0] - b[0], p[1] - b[1]) >= 1.5:
+                pos['q1'], pos['q2'] = at(t - 1 / (3 * FPS)), at(t - 2 / (3 * FPS))
+        cmd = []
+        for o, q in pos.items():
+            xy = (DOT_OFF, DOT_OFF) if q is None else (round(q[0] - DOT / 2), round(q[1] - DOT / 2))
+            if last.get(o) != xy:
+                cmd.append(f'overlay@{o} x {xy[0]}, overlay@{o} y {xy[1]}')
+                last[o] = xy
+        if cmd:                              # half a frame early: a frame time is never rounded past
+            lines.append(f'{max(0.0, (f - 0.5) / FPS):.4f} ' + ', '.join(cmd) + ';')
+    return '\n'.join(lines) + '\n' if seen else None
 
 
 def render_clip(job):
-    png, segs, nframes, out, g, venc, dot = job
+    png, segs, nframes, out, g, venc, dot, cmds, fade = job
     if out.exists():
         return out
     style = E('STYLE', 'box')
@@ -1489,12 +1589,15 @@ def render_clip(job):
                     f.append(f'drawbox=x={rx}:y={ry}:w={rw}:h={rh}:color=black@{a}:t=fill:{en}')
             f.append(f'drawbox=x={x}:y={y}:w={w}:h={h}:color={col}:t=3:{en}')
     ins = ['-loop', '1', '-framerate', FPS, '-i', png]
-    if style in DOT_STYLES:
+    if cmds:
         cmdf = out.with_suffix('.cmd')
-        cmdf.write_text(dot_cmds(segs, nframes, dot_home(g)))
+        cmdf.write_text(cmds)
         ins += ['-loop', '1', '-framerate', FPS, '-i', dot]
-        graph = (','.join(f) + f",sendcmd=f='{cmdf.name}'[bg];"
-                 f'[bg][1:v]overlay@p=x=-200:y=-200:format=yuv444,format=yuv420p[v]')
+        o = f'x={DOT_OFF}:y={DOT_OFF}:format=yuv444'
+        graph = (','.join(f) + f",sendcmd=f='{cmdf.name}'[bg];[1:v]format=rgba"
+                 + (f',fade=t=in:st={fade:.3f}:d=0.25:alpha=1' if fade is not None else '')
+                 + ',split=3[d0][d1][d2];[d1]colorchannelmixer=aa=0.45[g1];[d2]colorchannelmixer=aa=0.22[g2];'
+                 f'[bg][g2]overlay@q2={o}[o2];[o2][g1]overlay@q1={o}[o1];[o1][d0]overlay@p={o},format=yuv420p[v]')
     else:
         graph = ','.join(f) + ',format=yuv420p[v]'
     tmp = out.with_name(out.stem + '.tmp.mp4')
@@ -2225,7 +2328,7 @@ def run_deck():
     for sl, pi in pairs:
         plines = [{'b': [g['ox'] + ln['b'][0] * g['px'], g['oy'] + ln['b'][1] * g['py'],
                          g['ox'] + ln['b'][2] * g['px'], g['oy'] + ln['b'][3] * g['py']],
-                   'n': norm(ln['raw'])} for ln in pages[pi]['lines']]
+                   'n': norm(ln['raw']), 'raw': ln['raw']} for ln in pages[pi]['lines']]
         els = build_elements(sl, g, plines)
         if E('STYLE', 'box') in DOT_STYLES:
             add_image_parts(els, pngs[pi], g)
@@ -2234,7 +2337,7 @@ def run_deck():
             som = dbg / f"s{sl['idx']:03d}.png"
             som_png(pngs[pi], els, g, som)
         sents = apply_markers(split_sentences(sl['notes']), els)
-        items.append({'idx': sl['idx'], 'png': pngs[pi], 'els': els, 'sents': sents, 'som': som})
+        items.append({'idx': sl['idx'], 'png': pngs[pi], 'els': els, 'sents': sents, 'som': som, 'plines': plines})
     (work / 'elements.json').write_text(json.dumps(
         [{'slide': it['idx'], 'elements': it['els'], 'sentences': it['sents']} for it in items],
         ensure_ascii=False, indent=1, default=str))
@@ -2384,15 +2487,21 @@ def run_deck():
             keyer = avatar_keyer(pieces, look['screen'], work)
 
     log(f'{ns - 1}/{ns} rendering slide clips')
-    dot = make_dot(work)
+    dot, at, appear = make_dot(work), None, None
+    if E('STYLE', 'box') in DOT_STYLES:        # the laser dot: one path over the whole video
+        at, appear = dot_plan(items, g, work)
     cdir = work / 'clips'
     cdir.mkdir(exist_ok=True)
     jobs = []
     for it in items:
-        key = hsh(fhash(it['png']), json.dumps(it['segs']), it['nframes'], W, H, FPS, venc, BG, HAND,
-                  *[E(k) for k in ('STYLE', 'HL_PAD', 'HL_COLOR', 'HL_FILL', 'HL_T', 'SPOT_A', 'DOT_MOVE', 'DOT_PARK',
-                                   'DOT_SIZE', 'AVATAR', 'AVATAR_POS', 'CQ', 'CRF')])
-        jobs.append((it['png'], it['segs'], it['nframes'], cdir / f"s{it['idx']:03d}_{key}.mp4", g, venc, dot))
+        cmds = dot_cmds(at, it) if at else None
+        fade = (round(appear - it['start'], 3) if cmds and appear is not None
+                and it['start'] <= appear < it['start'] + it['dur'] else None)
+        key = hsh(fhash(it['png']), json.dumps(it['segs']), it['nframes'], W, H, FPS, venc, BG, hsh(cmds), fade,
+                  *[E(k) for k in ('STYLE', 'HL_PAD', 'HL_COLOR', 'HL_FILL', 'HL_T', 'SPOT_A', 'DOT_SIZE', 'CQ',
+                                   'CRF')])
+        jobs.append((it['png'], it['segs'], it['nframes'], cdir / f"s{it['idx']:03d}_{key}.mp4", g, venc, dot, cmds,
+                     fade))
     tick = progress(len(jobs), 'clips')
 
     def clip(job):

@@ -33,10 +33,11 @@ localhost oder im LAN.
 - **Genaue Geometrie:** einzelne Aufzählungspunkte (auch mehrzeilig), Tabellenzeilen, Bilder,
   Diagramme und Formen in (skalierten) Gruppen – aus der gerenderten Seite, nicht geschätzt.
 - **Markierungsstile:** Kasten, Spotlight, wandernder Laserpunkt, Kasten + Punkt oder Spotlight + Punkt.
-  Der Punkt bewegt sich wie von Hand geführt: in Bögen, mit leichtem Zittern, und auf einem Schema oder Bild
-  umkreist er eine Komponente nach der anderen (die Formen einer Gruppe oder die Teile, die er im Bild findet).
-  Er verschwindet nie: Jede Folie beginnt und endet mit ihm in der oberen linken Ecke, und dort ruht er auch
-  in längeren Pausen (`DOT_PARK`, 2,5 s).
+  Der Laserpunkt zieht eine ruhige Bahn durch das ganze Video: Nennt der Sprechertext eine Komponente,
+  fährt er hin und umkreist sie einmal – in einem Schema oder Diagramm die beschriftete Stelle, die der Satz
+  nennt (eine Form der Gruppe oder Text einer Vektorgrafik bzw. eines Diagramms, etwa ein Legendeneintrag) –,
+  sonst steht er still, auch über Folienwechsel hinweg. Kein Zittern, keine Sprünge, keine Ruheecke; er
+  erscheint mit seiner ersten Runde. Was er wann umkreist hat: `dot.tsv` im Arbeitsordner.
 - **Manuelle Steuerung:** Marker im Sprechertext übersteuern die automatische Zuordnung.
 - **Exakt synchron:** TTS pro Satz, bildgenaues Audio/Video, Untertitel (SRT + MP4-Spur),
   Lautheitsnormalisierung.
@@ -135,6 +136,7 @@ schicken; audilekt nimmt das nur von localhost an oder mit seinem Token (`TTS_AP
 tests/smoke_test.sh            # baut examples/demo_deck.py und rendert es mit Platzhalter-Ton
 tests/speech_test.sh           # der audilekt-Client gegen ein Fake-audilekt und ein Fake-LLM
 tests/avatar_test.sh           # der Foto-Avatar gegen ein Fake-ComfyUI
+tests/dot_test.sh              # der Laserpunkt, Bild für Bild
 tests/web_test.sh              # die Weboberfläche gegen ein Fake-audilekt und ein Fake-ComfyUI
 ```
 
@@ -511,7 +513,7 @@ Einleitung) verschwindet nach seinem Ende.
 | `LLM server exited … out of memory` | ein anderer GPU-Dienst belegt den VRAM (nach `audilekt is busy` ist das TTS-Modell noch geladen) |
 | `… URL … is not local` | Adresse zeigt ins Internet; lokalen Dienst verwenden |
 | `LibreOffice produced no PDF` | eine andere soffice-Instanz läuft |
-| falsche Markierungen | `mapping.tsv` und Debug-Bilder prüfen, Marker setzen, `LLM_VISION=1` probieren |
+| falsche Markierungen | `mapping.tsv` und Debug-Bilder prüfen, Marker setzen, `LLM_VISION=1` probieren; der Laserpunkt: `dot.tsv` |
 | `digilector: port 8091 on …: Address already in use` | die Weboberfläche läuft schon, oder ein anderes Programm belegt den Port: `WEB_PORT` setzen |
 | `no ComfyUI answers at …` | ComfyUI läuft nicht und `COMFY_SERVER` ist leer: ComfyUI starten oder `COMFY_SERVER` setzen |
 | `ComfyUI refused the workflow …: … does not exist` / `… may not be installed` | ein Node-Paket fehlt, digilector nennt es: „LongCat Avatar Native“ oder comfyui-h3-audio-drive-auto, bei `MiniMaxH3…` ComfyUI aktualisieren; danach ComfyUI neu starten |

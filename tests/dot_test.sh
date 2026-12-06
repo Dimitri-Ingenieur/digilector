@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# Test of the laser dot (STYLE=dot) without GPU or servers (dummy speech, keyword matching): a small deck
+# with a schema of labeled boxes, a slide that names nothing, a list and a chart whose legend the narration
+# names (text of a vector graphic, as the PDF has it). The dot is followed frame by frame
+# in the sendcmd files of the slide clips and checked in the finished video: one calm path over the whole
+# video - it appears with its first loop, circles each component once as it is named (in a schema the
+# labeled box the sentence names), stands still in between (no tremor, no corner), keeps its place across
+# slide changes and never jumps. Then the planning on its own: moves that do not fit.
+#   tests/dot_test.sh [output_dir]
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${1:-$(mktemp -d)}"
+mkdir -p "$OUT" && cd "$OUT" || exit 1
+OUT="$(pwd)"
+
+# settings from the calling shell would change the runs
+for v in $(compgen -e); do
+  case "$v" in TTS*|LLM_*|COMFY_*|AVATAR*|HL_*|DOT_*|MAP|STICKY|STYLE|STOP_AFTER|WORK|DEBUG|W|H|FPS|PAUSE_*) unset "$v" ;; esac
+done
+export PYTHONIOENCODING=utf-8
+
+FAILED=0
+ok()     { echo "ok    $1"; }
+fail()   { echo "FAIL  $1"; FAILED=$((FAILED + 1)); }
+expect() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: expected '$2', got '$3'"; fi; }
+
+python3 - <<'EOF' || exit 1
+from pptx import Presentation
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
+from pptx.oxml.ns import qn
+from pptx.util import Inches
+
+prs = Presentation()
+prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+s = prs.slides.add_slide(prs.slide_layouts[5])
+s.shapes.title.text = 'Wasser'
+grp = s.shapes.add_group_shape()
+for i, t in enumerate(['Pumpe', 'Ventil', 'Tank']):
+    grp.shapes.add_shape(1, Inches(1 + i * 4), Inches(3), Inches(3), Inches(1.5)).text_frame.text = t
+grp._element.find('.//' + qn('p:cNvPr')).set('descr', 'Kreislauf')
+s.notes_slide.notes_text_frame.text = (
+    '[[Kreislauf]] Der Kreislauf besteht aus drei Teilen, die wir nacheinander ansehen. '
+    'Die Pumpe treibt das Wasser an. Danach regelt das Ventil den Durchfluss. Das Wasser fließt dann weiter. '
+    'Im Tank wird es gespeichert. [[-]] Soweit der Überblick.')
+s = prs.slides.add_slide(prs.slide_layouts[5])
+s.shapes.title.text = 'Pause'
+s.notes_slide.notes_text_frame.text = 'Hier gibt es nichts zu zeigen. Alles bleibt, wie es ist.'
+s = prs.slides.add_slide(prs.slide_layouts[1])
+s.shapes.title.text = 'Ablauf'
+body = s.placeholders[1]
+body.text_frame.text = 'Druck messen'
+for t in ('Temperatur regeln', 'Leistung berechnen'):
+    body.text_frame.add_paragraph().text = t
+s.notes_slide.notes_text_frame.text = (
+    'Zuerst messen wir den Druck, und das dauert eine ganze Weile. Dann regeln wir die Temperatur, auch das '
+    'braucht Zeit. Zuletzt berechnen wir die Leistung aus allen Werten.')
+s = prs.slides.add_slide(prs.slide_layouts[5])
+s.shapes.title.text = 'Preise'
+cd = CategoryChartData()
+cd.categories = ['2021', '2022', '2023', '2024']
+cd.add_series('Kupfer', (8, 9, 8.5, 9.5))
+cd.add_series('Aluminium', (2.5, 2.7, 2.2, 2.4))
+gf = s.shapes.add_chart(XL_CHART_TYPE.LINE, Inches(3.5), Inches(2), Inches(6), Inches(3.5), cd)
+gf._element.find('.//' + qn('p:cNvPr')).set('descr', 'Preisdiagramm')
+gf.chart.has_legend = True
+gf.chart.legend.position, gf.chart.legend.include_in_layout = XL_LEGEND_POSITION.RIGHT, False
+s.notes_slide.notes_text_frame.text = (
+    'Das Diagramm zeigt die Preise der letzten Jahre. Der Kupfer ist deutlich teurer. '
+    'Aluminium bleibt dagegen günstig.')
+prs.save('dot.pptx')
+EOF
+
+# q EXPR: Python expression over the run in dot_digilector - fr: per frame of the video the centers of the
+# dot (p) and of its trailing copies (q1, q2), None while not shown, from the sendcmd files of the clips;
+# step(f): how far the dot moved from frame f - 1 to f (None if not shown); slides: (first frame, end frame)
+# per slide; rows: dot.tsv (what the dot circled and when); loops: the rows with a loop; moving(f): frame f
+# within a move of dot.tsv; red(t, x, y): how red the video is at x, y at frame t (0..255).
+cat > q.py <<'EOF'
+import math, re, subprocess, sys
+from pathlib import Path
+FPS, DOT = 25, 44
+work = Path('dot_digilector')
+clips = [Path(ln.split("'")[1]) for ln in (work / 'clips.txt').read_text().splitlines()]
+fr, slides = [], []
+for c in clips:
+    n = int(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_packets', '-show_entries',
+                            'stream=nb_read_packets', '-of', 'csv=p=0', str(c)], capture_output=True,
+                           text=True).stdout)
+    cmd, lines, cur, j = c.with_suffix('.cmd'), [], {}, 0
+    if cmd.exists():
+        for ln in cmd.read_text().splitlines():
+            lines.append((float(ln.split()[0]), re.findall(r'overlay@(\w+) (x|y) (-?\d+)', ln)))
+    slides.append((len(fr), len(fr) + n))
+    for f in range(n):
+        while j < len(lines) and lines[j][0] <= f / FPS + 1e-9:     # as sendcmd: from the frame at its time on
+            for o, ax, v in lines[j][1]:
+                cur[o, ax] = int(v)
+            j += 1
+        fr.append({o: (cur[o, 'x'] + DOT / 2, cur[o, 'y'] + DOT / 2) if cur.get((o, 'x'), -999) > -DOT else None
+                   for o in ('p', 'q1', 'q2')})
+hdr, *body = (work / 'dot.tsv').read_text(encoding='utf-8').splitlines()
+rows = [dict(zip(hdr.split('\t'), r.split('\t'))) for r in body]
+for r in rows:
+    for k in ('t_named', 't_move', 't_loop', 't_still'):
+        r[k] = float(r[k]) if r[k] else None
+    r['box'] = [float(v) for v in r['box'].split(',')]
+    r['slide'] = int(r['slide'])
+loops = [r for r in rows if r['done'] == 'loop']
+
+
+def dist(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def step(f):
+    return dist(fr[f]['p'], fr[f - 1]['p']) if f and fr[f]['p'] and fr[f - 1]['p'] else None
+
+
+def moving(f):
+    return any(r['t_move'] * FPS - 1 <= f <= r['t_still'] * FPS + 1 for r in rows if r['t_move'] is not None)
+
+
+def frames(t0, t1):
+    return range(math.ceil(t0 * FPS - 1e-6), min(len(fr), math.floor(t1 * FPS + 1e-6) + 1))
+
+
+def sweep(r):
+    """Degrees the dot turns around the middle of its box from the frame before its loop to the frame after
+    (clockwise > 0)."""
+    cx, cy = (r['box'][0] + r['box'][2]) / 2, (r['box'][1] + r['box'][3]) / 2
+    a = [math.atan2(fr[f]['p'][1] - cy, fr[f]['p'][0] - cx) for f in frames(r['t_loop'] - 1 / FPS, r['t_still'])]
+    return math.degrees(sum((b - a_ + math.pi) % (2 * math.pi) - math.pi for a_, b in zip(a, a[1:])))
+
+
+def closed(r):
+    """The loop of row r ends where it began: the dot passed its end point at the loop start (within 4 px and
+    what the loop bends away from the straight line between two frames)."""
+    end = fr[min(len(fr) - 1, math.ceil(r['t_still'] * FPS))]['p']
+    f = math.ceil(r['t_loop'] * FPS - 1e-6)
+    return any(on_segment(end, fr[k - 1]['p'], fr[k]['p'], 4 + 0.15 * dist(fr[k - 1]['p'], fr[k]['p']))
+               for k in (f, f + 1))
+
+
+def outside(r, m=4):
+    x0, y0, x1, y1 = r['box']
+    return all(not (x0 + m < fr[f]['p'][0] < x1 - m and y0 + m < fr[f]['p'][1] < y1 - m)
+               for f in frames(r['t_loop'], r['t_still']))
+
+
+def on_segment(q, a, b, tol=3):
+    """q lies on the way from a to b (within tol px)."""
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    u = max(0.0, min(1.0, ((q[0] - a[0]) * vx + (q[1] - a[1]) * vy) / ((vx * vx + vy * vy) or 1)))
+    return dist(q, (a[0] + u * vx, a[1] + u * vy)) <= tol
+
+
+def red(f, x, y):
+    from PIL import Image
+    png = f'frame{f}.png'
+    if not Path(png).exists():
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', 'dot.mp4', '-vf', f'select=eq(n\\,{f})', '-frames:v', '1',
+                        png], check=True)
+    r, g, b = Image.open(png).convert('RGB').getpixel((round(x), round(y)))
+    return r - (g + b) / 2
+
+
+first = next(f for f in range(len(fr)) if fr[f]['p'])
+print(eval(f'({sys.argv[1]})'))
+EOF
+q() { python3 q.py "$1" 2>&1; }
+
+echo "== 1 the deck with STYLE=dot"
+W=1280 H=720 FPS=25 TTS=dummy MAP=lexical STYLE=dot DEBUG=1 python3 "$ROOT/digilector.py" dot.pptx -o dot.mp4 \
+  > run1.log 2>&1
+expect "1 digilector run" 0 "$?"
+expect "1 the schema as a whole, then pump, valve and tank as they are named - not the water" \
+  "[(1, 'Kreislauf'), (1, 'Pumpe'), (1, 'Ventil'), (1, 'Tank')]" \
+  "$(q "[(r['slide'], r['text'].split()[0]) for r in rows if r['slide'] == 1]")"
+expect "1 in the schema the box with the label" True \
+  "$(q "all(r['box'][3] - r['box'][1] > 100 for r in rows if r['text'] in ('Pumpe', 'Ventil', 'Tank'))")"
+expect "1 a slide that names nothing: nothing circled" "[]" "$(q "[r['text'] for r in rows if r['slide'] == 2]")"
+expect "1 the list in the order it is named" "['Druck messen', 'Temperatur regeln', 'Leistung berechnen']" \
+  "$(q "[r['text'] for r in rows if r['slide'] == 3]")"
+expect "1 in the chart the series the narration names, from the text of the chart in the PDF" \
+  "['Preisdiagramm', 'Kupfer', 'Aluminium']" "$(q "[r['text'] for r in rows if r['slide'] == 4]")"
+expect "1 every one a full loop" 10 "$(q "len(loops)")"
+expect "1 a loop starts when the sentence names the component, or right after the previous move" True \
+  "$(q "all(0 <= r['t_loop'] - r['t_named'] <= 0.8 or abs(r['t_move'] - rows[k - 1]['t_still']) < 0.01
+             for k, r in enumerate(rows) if r['done'] == 'loop')")"
+expect "1 every move within its slide" True \
+  "$(q "all(slides[r['slide'] - 1][0] <= r['t_move'] * FPS + 1e-6 and r['t_still'] * FPS <= slides[r['slide'] - 1][1]
+             for r in loops)")"
+expect "1 moves one after another" True \
+  "$(q "all(a['t_still'] <= b['t_move'] + 1e-6 for a, b in zip(loops, loops[1:]))")"
+expect "1 the dot appears with its first loop and stays" True \
+  "$(q "abs(first / FPS - max(0, rows[0]['t_loop'] - 0.3)) <= 1 / FPS and all(x['p'] for x in fr[first:])")"
+expect "1 each loop once around its component, clockwise, closed, outside it" True \
+  "$(q "all(355 <= sweep(r) <= 380 and closed(r) and outside(r) for r in loops)")"
+expect "1 no tremor: the dot moves only on its way to a component and around it" True \
+  "$(q "all(not step(f) for f in range(len(fr)) if not moving(f))")"
+expect "1 no jumps, at slide changes neither: at most 60 px from frame to frame (across the slide in a second)" True \
+  "$(q "max(step(f) or 0 for f in range(len(fr))) <= 60")"
+expect "1 the place carried over to the next slide" True \
+  "$(q "all(fr[a]['p'] == fr[a - 1]['p'] for a, _ in slides[1:])")"
+expect "1 a slide that names nothing: the dot stays where it was" True \
+  "$(q "len({fr[f]['p'] for f in range(slides[1][0] - 1, slides[1][1])}) == 1")"
+expect "1 never parked in the top left corner" True \
+  "$(q "not any(x['p'] and x['p'][0] < 2 * DOT and x['p'][1] < 2 * DOT for x in fr)")"
+expect "1 trailing copies only while the dot moves, on its way from the frame before" True \
+  "$(q "all((x['q1'] is None and x['q2'] is None) if not step(f) or step(f) < 1 else
+             all(on_segment(x[o], fr[f - 1]['p'], x['p'], 3 + 0.3 * step(f)) for o in ('q1', 'q2') if x[o])
+             for f, x in enumerate(fr) if f)")"
+expect "1 the trailing copies while it moves fast" True \
+  "$(q "all(x['q1'] and x['q2'] for f, x in enumerate(fr) if (step(f) or 0) >= 3)")"
+expect "1 in the video: no dot before it appears, the dot where it stands" True \
+  "$(q "(lambda f, p: red(f, p[0] + 0.3 * DOT, p[1]) > 120 and red(0, p[0] + 0.3 * DOT, p[1]) < 30)(
+          (slides[1][0] + slides[1][1]) // 2, fr[slides[1][0]]['p'])")"
+expect "1 in the video: the dot fades in" True \
+  "$(q "red(first + 1, fr[first]['p'][0] + 0.3 * DOT, fr[first]['p'][1]) + 60
+        < red(first + 6, fr[first]['p'][0] + 0.3 * DOT, fr[first]['p'][1])")"
+
+echo "== 2 the same again: every clip from the cache"
+ls -l --time-style=+%s.%N dot_digilector/clips > clips1.txt
+W=1280 H=720 FPS=25 TTS=dummy MAP=lexical STYLE=dot DEBUG=1 python3 "$ROOT/digilector.py" dot.pptx -o dot.mp4 \
+  > run2.log 2>&1
+expect "2 digilector run" 0 "$?"
+ls -l --time-style=+%s.%N dot_digilector/clips > clips2.txt
+expect "2 no clip rendered again" "" "$(diff clips1.txt clips2.txt)"
+
+echo "== 3 moves that do not fit"
+python3 - "$ROOT/digilector.py" > plan.txt 2>&1 <<'EOF'
+import importlib.util, math, os, sys, tempfile
+from pathlib import Path
+os.environ.update(W='1280', H='720', FPS='25')
+spec = importlib.util.spec_from_file_location('dl', sys.argv[1])
+dl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dl)
+g = {'ox': 0, 'oy': 0, 'sw': 1280, 'sh': 720}
+els = [{'n': 1, 'kind': 'par', 'text': 'Druck messen', 'box': [100, 100, 500, 150]},
+       {'n': 2, 'kind': 'par', 'text': 'Temperatur regeln', 'box': [100, 400, 500, 450]},
+       {'n': 3, 'kind': 'par', 'text': 'Leistung berechnen', 'box': [800, 600, 1200, 650]}]
+
+
+def item(idx, start, dur, sents):                 # sents: (text, element, t0, t1)
+    return {'idx': idx, 'start': start, 'dur': dur, 'nframes': round(dur * 25), 'els': els,
+            'sents': [(s[0], None) for s in sents], 'map': [s[1] for s in sents], 'times': [s[2:] for s in sents]}
+
+
+items = [item(1, 0.0, 6.0, [('Wir messen den Druck.', 1, 0.5, 2.0), ('Dann die Temperatur.', 2, 2.3, 3.5),
+                            ('Und die Leistung.', 3, 5.6, 5.95)]),
+         item(2, 6.0, 4.0, [('Die Leistung.', 3, 0.2, 1.5)])]
+work = Path(tempfile.mkdtemp())
+at, appear = dl.dot_plan(items, g, work)
+rows = [r.split('\t') for r in (work / 'dot.tsv').read_text().splitlines()[1:]]
+print('done', [r[5] for r in rows])
+m = [(float(r[2]), float(r[4])) for r in rows if r[2]]
+print('in order', all(a[1] <= b[0] + 1e-6 for a, b in zip(m, m[1:])))
+print('slide 2 not before it starts', float(rows[3][2]) >= 6.0 - 1e-6)
+print('slide 1 done before it ends', all(e <= 6.0 for s, e in m[:2]))
+ts = [k / 1000 for k in range(10001)]
+ps = [at(t) for t in ts]
+print('hidden only before it appears', all((p is None) == (t < appear) for t, p in zip(ts, ps)))
+print('never faster than 2500 px/s', max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(ps, ps[1:])
+                                         if a and b) <= 2.5)
+EOF
+expect "3 too little time before the slide ends: not circled; the others: looped" \
+  "done ['loop', 'loop', 'skipped', 'loop']" "$(grep '^done' plan.txt || cat plan.txt)"
+expect "3 moves one after another" "in order True" "$(grep '^in order' plan.txt)"
+expect "3 no move before its slide starts" "slide 2 not before it starts True" "$(grep '^slide 2' plan.txt)"
+expect "3 no move into the next slide" "slide 1 done before it ends True" "$(grep '^slide 1' plan.txt)"
+expect "3 shown from the first loop on" "hidden only before it appears True" "$(grep '^hidden' plan.txt)"
+expect "3 no jump anywhere" "never faster than 2500 px/s True" "$(grep '^never' plan.txt)"
+
+if [ "$FAILED" -gt 0 ]; then
+  echo "$FAILED checks failed, logs in $OUT"
+  exit 1
+fi
+echo "dot test passed: $OUT"
