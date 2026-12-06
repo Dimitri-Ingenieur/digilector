@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$(mktemp -d)}"
 mkdir -p "$OUT" && cd "$OUT"
 python3 "$ROOT/examples/demo_deck.py"
-TTS=dummy MAP=lexical STYLE=both DEBUG=1 python3 "$ROOT/digilector.py" demo.pptx -o demo.mp4
+TTS=dummy MAP=lexical STYLE=${STYLE:-spotdot} DEBUG=1 python3 "$ROOT/digilector.py" demo.pptx -o demo.mp4
 v=$(ffprobe -v error -select_streams v:0 -show_entries stream=duration -of csv=p=0 demo.mp4)
 a=$(ffprobe -v error -select_streams a:0 -show_entries stream=duration -of csv=p=0 demo.mp4)
 python3 - "$v" "$a" <<'EOF'

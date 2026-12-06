@@ -32,7 +32,9 @@ localhost oder im LAN.
   das Folienbild. Ohne LLM übernimmt ein Stichwortabgleich.
 - **Genaue Geometrie:** einzelne Aufzählungspunkte (auch mehrzeilig), Tabellenzeilen, Bilder,
   Diagramme und Formen in (skalierten) Gruppen – aus der gerenderten Seite, nicht geschätzt.
-- **Markierungsstile:** Kasten, Spotlight, wandernder Laserpunkt oder Kasten + Punkt.
+- **Markierungsstile:** Kasten, Spotlight, wandernder Laserpunkt, Kasten + Punkt oder Spotlight + Punkt.
+  Der Punkt bewegt sich wie von Hand geführt: in Bögen, mit leichtem Zittern, und auf einem Schema oder Bild
+  umkreist er eine Komponente nach der anderen (die Formen einer Gruppe oder die Teile, die er im Bild findet).
 - **Manuelle Steuerung:** Marker im Sprechertext übersteuern die automatische Zuordnung.
 - **Exakt synchron:** TTS pro Satz, bildgenaues Audio/Video, Untertitel (SRT + MP4-Spur),
   Lautheitsnormalisierung.
@@ -240,7 +242,7 @@ Alle Optionen sind Umgebungsvariablen (vollständige Liste im Kopf von `digilect
 
 | Variable | Standard | Bedeutung |
 |---|---|---|
-| `STYLE` | `box` | `box`, `spot` (Rest abdunkeln), `dot` (Laserpointer), `both` |
+| `STYLE` | `box` | `box`, `spot` (Rest abdunkeln), `dot` (Laserpointer), `both` (Rahmen + Punkt), `spotdot` (Spotlight + Punkt) |
 | `MAP` | `auto` | `auto` (LLM wenn erreichbar), `llm`, `lexical`, `none` |
 | `LLM_URL` / `LLM_SERVER` | `127.0.0.1:8000/v1` / – | LLM-Adresse / Startbefehl, wenn digilector es starten soll |
 | `LLM_VISION` | `0` | zusätzlich das Folienbild mit nummerierten Elementen schicken |

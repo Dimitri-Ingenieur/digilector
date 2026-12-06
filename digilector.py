@@ -42,7 +42,7 @@ Environment variables (default in brackets):
   MAP (auto): auto | llm | lexical | none     STICKY (1, lexical only)
     LLM_URL (http://127.0.0.1:8000/v1)  LLM_MODEL (first served model)  LLM_API_KEY
     LLM_VISION (0)  LLM_NOTHINK (1)
-  STYLE (box): box | spot | dot | both
+  STYLE (box): box | spot | dot | both | spotdot (spotlight and laser dot)
     HL_COLOR (0xE53935)  HL_FILL (0xFFEB3B@0.22, empty = off)  HL_T (5)  HL_PAD (10)
     SPOT_A (0.45)  HL_LEAD (0.15)  HL_HOLD (0.3)  DOT_MOVE (0.35)  DOT_SIZE (44)
   PAUSE_START (0.5) PAUSE_SENT (0.35) PAUSE_END (0.8) EMPTY_DUR (3.0)
@@ -74,6 +74,7 @@ import json
 import math
 import mimetypes
 import os
+import random
 import re
 import secrets
 import shutil
@@ -298,7 +299,7 @@ def extract_pptx(path):
     from pptx.enum.shapes import MSO_SHAPE_TYPE
     from pptx.oxml.ns import qn
 
-    def walk(shapes, xf=None):
+    def walk(shapes, xf=None, up=()):
         for shp in shapes:
             try:
                 x, y, w, h = shp.left, shp.top, shp.width, shp.height
@@ -306,7 +307,7 @@ def extract_pptx(path):
                 continue
             if None in (x, y, w, h):
                 continue
-            yield shp, (xf(x, y, w, h) if xf else (x, y, w, h))
+            yield shp, (xf(x, y, w, h) if xf else (x, y, w, h)), up
             if shp.shape_type == MSO_SHAPE_TYPE.GROUP:
                 xfrm = shp._element.grpSpPr.find(qn('a:xfrm'))
                 co = ce = None
@@ -321,7 +322,7 @@ def extract_pptx(path):
                     sx, sy = g[2] / c[2], g[3] / c[3]
                     r = (g[0] + (a - c[0]) * sx, g[1] + (b - c[1]) * sy, cw * sx, ch * sy)
                     return parent(*r) if parent else r
-                yield from walk(shp.shapes, cxf)
+                yield from walk(shp.shapes, cxf, up + (shp.shape_id,))
 
     def all_text(shapes):
         out = []
@@ -338,9 +339,12 @@ def extract_pptx(path):
         notes = ''
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
             notes = slide.notes_slide.notes_text_frame.text
-        shapes = []
-        for shp, box in walk(slide.shapes):
+        shapes, gparts = [], {}
+        for shp, box, up in walk(slide.shapes):
             el = shp._element
+            if shp.shape_type != MSO_SHAPE_TYPE.GROUP and el.tag.split('}')[-1] != 'cxnSp':
+                for gid in up:                   # components of a schema: the leaf shapes of its groups
+                    gparts.setdefault(gid, []).append([int(v) for v in box])
             ph = None
             if shp.is_placeholder:
                 try:
@@ -389,7 +393,8 @@ def extract_pptx(path):
                 continue
             shapes.append({'sid': shp.shape_id, 'name': name, 'descr': descr, 'kind': kind,
                            'title': ph in TITLE_PH, 'box': [int(v) for v in box], 'pars': pars, 'rows': rows,
-                           'auto': shp.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE})
+                           'auto': shp.shape_type == MSO_SHAPE_TYPE.AUTO_SHAPE,
+                           **({'parts': gparts.setdefault(shp.shape_id, [])} if kind == 'group' else {})})
         deck['slides'].append({'idx': idx, 'hidden': slide._element.get('show') == '0',
                                'notes': notes, 'shapes': shapes})
     return deck
@@ -551,16 +556,97 @@ def build_elements(sl, g, plines):
                 for p, mb in zip(s['pars'], m):
                     els.append({'kind': 'par', 'text': p['text'], 'box': mb, 'level': p['level']})
         elif s['kind'] in ('picture', 'chart', 'graphic', 'group', 'table'):
-            els.append({'kind': s['kind'], 'text': (s['descr'] or s['name'])[:300], 'box': bx})
+            e = {'kind': s['kind'], 'text': (s['descr'] or s['name'])[:300], 'box': bx}
+            if s.get('parts'):
+                e['parts'] = [clip(emu_box(b)) for b in s['parts']]
+            els.append(e)
     out = []
     for e in els:
         e['box'] = [round(v, 1) for v in clip(e['box'])]
+        if 'parts' in e:
+            e['parts'] = tidy_parts(e['parts'], e['box'])
         if e['box'][2] - e['box'][0] >= 4 and e['box'][3] - e['box'][1] >= 4:
             out.append(e)
     out.sort(key=lambda e: (int((e['box'][1] - g['oy']) // 40), e['box'][0]))
     for i, e in enumerate(out, 1):
         e['n'] = i
     return out
+
+
+DIAGRAMS = ('picture', 'chart', 'graphic', 'group')
+MAX_PARTS = 8
+
+
+def tidy_parts(parts, box):
+    """Components of a schema: inside the schema, not tiny, not the whole schema, nested ones merged."""
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    keep = []
+    for b in parts:
+        b = [max(box[0], b[0]), max(box[1], b[1]), min(box[2], b[2]), min(box[3], b[3])]
+        w, h = b[2] - b[0], b[3] - b[1]
+        if w < 8 or h < 8 or w * h < 0.004 * bw * bh or w * h > 0.6 * bw * bh:
+            continue
+        keep.append(b)
+    keep.sort(key=lambda b: -(b[2] - b[0]) * (b[3] - b[1]))
+    out = []
+    for b in keep:                       # a label on a box: the box only
+        if not any(b[0] >= o[0] - 4 and b[1] >= o[1] - 4 and b[2] <= o[2] + 4 and b[3] <= o[3] + 4 for o in out):
+            out.append(b)
+    out = out[:MAX_PARTS]
+    out.sort(key=lambda b: (int((b[1] + b[3]) / 2 // max(30, bh / 4)), b[0]))
+    return [[round(v, 1) for v in b] for b in out]
+
+
+def image_parts(png, box, g):
+    """Components of a picture/chart found in the rendered slide: blobs that differ from the background."""
+    from PIL import Image, ImageFilter
+    x0, y0, x1, y1 = [int(v) for v in (box[0] - g['ox'], box[1] - g['oy'], box[2] - g['ox'], box[3] - g['oy'])]
+    if x1 - x0 < 40 or y1 - y0 < 40:
+        return []
+    with Image.open(png) as im:
+        im = im.convert('RGB').crop((x0, y0, x1, y1))
+    k = min(1.0, 160 / max(im.size))
+    sw, sh = max(1, round(im.width * k)), max(1, round(im.height * k))
+    im = im.resize((sw, sh), Image.BOX)
+    px = im.load()
+    border = [px[i, j] for i in range(sw) for j in (0, sh - 1)] + [px[i, j] for j in range(sh) for i in (0, sw - 1)]
+    bg = max(set(c[:3] for c in border), key=border.count)
+    mask = Image.new('L', (sw, sh))
+    mask.putdata([255 if sum(abs(a - b) for a, b in zip(c, bg)) > 60 else 0 for c in im.getdata()])
+
+    def blobs(m):
+        d = list(m.getdata())
+        seen, found = bytearray(sw * sh), []
+        for i0 in range(sw * sh):
+            if not d[i0] or seen[i0]:
+                continue
+            st, seen[i0] = [i0], 1
+            bx0, by0, bx1, by1, n = sw, sh, 0, 0, 0
+            while st:
+                i = st.pop()
+                x, y = i % sw, i // sw
+                bx0, by0, bx1, by1, n = min(bx0, x), min(by0, y), max(bx1, x), max(by1, y), n + 1
+                for j in ((i - 1) if x else -1, (i + 1) if x < sw - 1 else -1, i - sw, i + sw):
+                    if 0 <= j < sw * sh and d[j] and not seen[j]:
+                        seen[j] = 1
+                        st.append(j)
+            if n >= 6:
+                found.append([box[0] + bx0 / k, box[1] + by0 / k, box[0] + (bx1 + 1) / k, box[1] + (by1 + 1) / k])
+        return tidy_parts(found, box)
+
+    parts = blobs(mask.filter(ImageFilter.MaxFilter(5)))
+    if len(parts) < 2:                   # parts connected by lines (wires, arrows): drop the thin lines
+        parts = blobs(mask.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(7)))
+    return parts if len(parts) >= 2 else []
+
+
+def add_image_parts(els, png, g):
+    for e in els:
+        if e["kind"] in DIAGRAMS and not e.get('parts'):
+            try:
+                e['parts'] = image_parts(png, e['box'], g)
+            except Exception as ex:
+                log(f'   no components found in element {e["n"]} ({ex})')
 
 
 _FONT = None
@@ -1214,35 +1300,141 @@ def make_dot(work):
     return p
 
 
+DOT_STYLES = ('dot', 'both', 'spotdot')
+HAND = 'hand1'                           # version of the pointer motion, part of the clip cache key
+
+
 def anchor(seg):
+    """Where the dot rests on a text element: left of it, vertically centered (dot center)."""
     x0, y0, x1, y1 = seg[2]
     if seg[3] in ('par', 'text', 'title', 'row'):
-        return max(4, x0 - 8 - DOT / 2), (y0 + y1) / 2 - DOT / 2
-    return (x0 + x1) / 2 - DOT / 2, (y0 + y1) / 2 - DOT / 2
+        return max(4 + DOT / 2, x0 - 8), (y0 + y1) / 2
+    return (x0 + x1) / 2, (y0 + y1) / 2
+
+
+def min_jerk(u):
+    """Speed profile of a hand reaching for a target: smooth start, smooth stop."""
+    u = min(1.0, max(0.0, u))
+    return u * u * u * (10 - 15 * u + 6 * u * u)
+
+
+def hand_move(p, q, rnd):
+    """Path p -> q in a slight arc, as a wrist turns rather than slides."""
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    bend = rnd.choice((-1, 1)) * rnd.uniform(0.06, 0.16)
+    cx, cy = (p[0] + q[0]) / 2 - dy * bend, (p[1] + q[1]) / 2 + dx * bend
+
+    def f(u):
+        e = min_jerk(u)
+        return ((1 - e) ** 2 * p[0] + 2 * (1 - e) * e * cx + e * e * q[0],
+                (1 - e) ** 2 * p[1] + 2 * (1 - e) * e * cy + e * e * q[1])
+    return f
+
+
+def ring(b, inside=False):
+    """Ellipse around a component (inside the box for a whole schema, the spotlight shows its edge)."""
+    w, h = b[2] - b[0], b[3] - b[1]
+    if inside:
+        rx, ry = w * 0.38, h * 0.38
+    else:
+        pad = max(8.0, DOT * 0.3)
+        rx, ry = w / 2 + pad, h / 2 + pad
+    return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, max(14.0, rx), max(14.0, ry)
+
+
+def hand_circle(r, th0, rnd):
+    """One loop around r, clockwise, evenly paced, a little irregular and not quite closed."""
+    cx, cy, rx, ry = r
+    ph, wob, sweep = rnd.uniform(0, 6.3), rnd.uniform(0.02, 0.05), 2 * math.pi * rnd.uniform(1.04, 1.12)
+    dx, dy = rnd.uniform(-0.06, 0.06) * rx, rnd.uniform(-0.06, 0.06) * ry
+
+    def f(u):
+        e = 0.65 * u + 0.35 * min_jerk(u)
+        th = th0 + sweep * e
+        k = 1 + wob * math.sin(2 * th + ph)
+        return cx + dx * e + rx * k * math.cos(th), cy + dy * e + ry * k * math.sin(th)
+    return f
+
+
+def on_ring(r, p):
+    """Angle of the point of ring r that faces p (where the hand starts circling)."""
+    return math.atan2((p[1] - r[1]) / r[3], (p[0] - r[0]) / r[2])
+
+
+def tremor(t, ph):
+    """Hand tremor and slow drift, a pixel or two."""
+    k = H / 1080
+    return (k * (0.7 * math.sin(8.2 * t + ph[0]) + 0.4 * math.sin(17.9 * t + ph[1]) + 1.4 * math.sin(1.3 * t + ph[2])),
+            k * (0.7 * math.sin(7.4 * t + ph[3]) + 0.4 * math.sin(19.3 * t + ph[4]) + 1.2 * math.sin(1.1 * t + ph[5])))
 
 
 def dot_cmds(segs):
+    """Laser dot guided like by hand: arcs between the elements, rests with a slight tremor on text,
+    and on a schema it circles one component after the other, evenly over the time it is talked about."""
     mv = float(E('DOT_MOVE', '0.35'))
-    ev = [(0.0, -200, -200)]
-    cur, prev_end = None, 0.0
+    rnd = random.Random(hsh(HAND, json.dumps(segs)))
+    ph = [rnd.uniform(0, 6.3) for _ in range(6)]
+    acts, shown = [], []                 # acts: (start, end, f(u)); shown: intervals with a visible dot
+    cur, prev_end, vis0 = None, 0.0, None
     for i, sg in enumerate(segs):
-        tx, ty = anchor(sg)
-        if cur is None:
-            ev.append((sg[0], tx, ty))
+        t0, t1, box, kind = sg[0], sg[1], sg[2], sg[3]
+        parts = sg[4] if len(sg) > 4 else []
+        if kind in DIAGRAMS:
+            rings = [ring(b) for b in parts] or [ring(box, inside=True)]
         else:
-            ts = max(prev_end - 0.05, sg[0] - mv)
-            n = max(1, int(round((sg[0] - ts) * FPS)))
-            for f in range(1, n + 1):
-                a = f / n
-                e = a * a * (3 - 2 * a)
-                ev.append((ts + f / FPS, cur[0] + (tx - cur[0]) * e, cur[1] + (ty - cur[1]) * e))
-        cur, prev_end = (tx, ty), sg[1]
+            rings = []
+        tgt = anchor(sg)
+        if rings:
+            d = min(0.45, mv + 0.1)
+            span = t1 - t0
+            n = max(1, min(len(rings), int((span + d) // (1.0 + d))))
+            if n < len(rings):           # too little time: the largest components, in their order
+                big = sorted(range(len(rings)), key=lambda j: -rings[j][2] * rings[j][3])[:n]
+                rings = [rings[j] for j in sorted(big)]
+            c = min(2.4, (span - (n - 1) * d) / n)
+            if c < 0.6:
+                rings = []
+        if rings:
+            r = rings[0]
+            th = on_ring(r, cur if cur else (r[0] - r[2], r[1] - r[3]))
+            tgt = (r[0] + r[2] * math.cos(th), r[1] + r[3] * math.sin(th))
+        if cur is None:
+            vis0 = t0
+            acts.append((t0, t0, lambda u, p=tgt: p))
+        else:
+            ts = max(prev_end - 0.05, t0 - mv)
+            acts.append((ts, t0, hand_move(cur, tgt, rnd)))
+        cur, t = tgt, t0
+        for k, r in enumerate(rings):
+            if k:
+                th = on_ring(r, cur)
+                q = (r[0] + r[2] * math.cos(th), r[1] + r[3] * math.sin(th))
+                acts.append((t, t + d, hand_move(cur, q, rnd)))
+                t += d
+            f = hand_circle(r, th, rnd)
+            acts.append((t, t + c, f))
+            cur, t = f(1.0), t + c
+        prev_end = t1
         nxt = segs[i + 1][0] if i + 1 < len(segs) else None
-        if nxt is None or nxt - sg[1] > 1.0:
-            ev.append((sg[1], -200, -200))
+        if nxt is None or nxt - t1 > 1.0:
+            shown.append((vis0, t1))
             cur = None
-    ev.sort(key=lambda x: x[0])
-    return ''.join(f'{t:.4f} overlay@p x {x:.1f}, overlay@p y {y:.1f};\n' for t, x, y in ev)
+    lines, j, last = ['0.0000 overlay@p x -200, overlay@p y -200;'], 0, None
+    for v0, v1 in shown:
+        for fr in range(int(math.ceil(v0 * FPS - 1e-6)), int(math.ceil(v1 * FPS - 1e-6))):
+            t = fr / FPS
+            while j + 1 < len(acts) and acts[j + 1][0] <= t:
+                j += 1
+            a0, a1, f = acts[j]
+            x, y = f(1.0 if a1 <= a0 else (t - a0) / (a1 - a0))
+            wx, wy = tremor(t, ph)
+            x, y = round(x + wx - DOT / 2, 1), round(y + wy - DOT / 2, 1)
+            if (x, y) != last:
+                lines.append(f'{t:.4f} overlay@p x {x}, overlay@p y {y};')
+                last = (x, y)
+        lines.append(f'{v1:.4f} overlay@p x -200, overlay@p y -200;')
+        last = None
+    return '\n'.join(lines) + '\n'
 
 
 def render_clip(job):
@@ -1253,7 +1445,7 @@ def render_clip(job):
     pad, col, fill = int(E('HL_PAD', '10')), E('HL_COLOR', '0xE53935'), E('HL_FILL', '0xFFEB3B@0.22')
     thick = E('HL_T', '5')
     f = [f"[0:v]pad={W}:{H}:{g['ox']}:{g['oy']}:color={BG},format=yuv444p"]
-    for t0, t1, (x0, y0, x1, y1), _ in segs:
+    for t0, t1, (x0, y0, x1, y1), *_ in segs:
         x, y = max(0, int(x0) - pad), max(0, int(y0) - pad)
         w, h = min(W, int(x1) + pad) - x, min(H, int(y1) + pad) - y
         en = f"enable='between(t,{t0:.3f},{t1:.3f})'"
@@ -1261,14 +1453,14 @@ def render_clip(job):
             if fill:
                 f.append(f'drawbox=x={x}:y={y}:w={w}:h={h}:color={fill}:t=fill:{en}')
             f.append(f'drawbox=x={x}:y={y}:w={w}:h={h}:color={col}:t={thick}:{en}')
-        elif style == 'spot':
+        elif style in ('spot', 'spotdot'):
             a = E('SPOT_A', '0.45')
             for rx, ry, rw, rh in ((0, 0, W, y), (0, y + h, W, H - y - h), (0, y, x, h), (x + w, y, W - x - w, h)):
                 if rw > 0 and rh > 0:
                     f.append(f'drawbox=x={rx}:y={ry}:w={rw}:h={rh}:color=black@{a}:t=fill:{en}')
             f.append(f'drawbox=x={x}:y={y}:w={w}:h={h}:color={col}:t=3:{en}')
     ins = ['-loop', '1', '-framerate', FPS, '-i', png]
-    if style in ('dot', 'both'):
+    if style in DOT_STYLES:
         cmdf = out.with_suffix('.cmd')
         cmdf.write_text(dot_cmds(segs))
         ins += ['-loop', '1', '-framerate', FPS, '-i', dot]
@@ -1826,6 +2018,8 @@ def run_deck():
                          g['ox'] + ln['b'][2] * g['px'], g['oy'] + ln['b'][3] * g['py']],
                    'n': norm(ln['raw'])} for ln in pages[pi]['lines']]
         els = build_elements(sl, g, plines)
+        if E('STYLE', 'box') in DOT_STYLES:
+            add_image_parts(els, pngs[pi], g)
         som = None
         if want_som:
             som = dbg / f"s{sl['idx']:03d}.png"
@@ -1945,7 +2139,8 @@ def run_deck():
             nx = segs[k + 1][0] - lead if k + 1 < len(segs) else it['dur']
             el = it['els'][e - 1]
             it['segs'].append([round(st, 3), round(min(t1 + hold, nx, it['dur']), 3),
-                               [int(v) for v in el['box']], el['kind']])
+                               [int(v) for v in el['box']], el['kind'],
+                               [[int(v) for v in b] for b in el.get('parts', [])]])
     warned = tts_warnings(items, paths, work)
     write_tsv(True)
     raw = work / 'narration_raw.wav'
@@ -1983,7 +2178,7 @@ def run_deck():
     cdir.mkdir(exist_ok=True)
     jobs = []
     for it in items:
-        key = hsh(fhash(it['png']), json.dumps(it['segs']), it['nframes'], W, H, FPS, venc, BG,
+        key = hsh(fhash(it['png']), json.dumps(it['segs']), it['nframes'], W, H, FPS, venc, BG, HAND,
                   *[E(k) for k in ('STYLE', 'HL_PAD', 'HL_COLOR', 'HL_FILL', 'HL_T', 'SPOT_A', 'DOT_MOVE',
                                    'DOT_SIZE', 'CQ', 'CRF')])
         jobs.append((it['png'], it['segs'], it['nframes'], cdir / f"s{it['idx']:03d}_{key}.mp4", g, venc, dot))

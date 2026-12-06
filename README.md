@@ -31,7 +31,9 @@ your own machine and only talks to services on localhost or your LAN.
   slide image. Without an LLM, keyword matching takes over.
 - **Precise geometry:** single bullets (also when they wrap), table rows, pictures, charts and
   shapes inside (scaled) groups – taken from the rendered page, not guessed.
-- **Highlight styles:** box, spotlight, moving laser dot, or box + dot.
+- **Highlight styles:** box, spotlight, moving laser dot, box + dot, or spotlight + dot. The dot moves like a
+  hand-held pointer: in arcs, with a slight tremor, and on a diagram or picture it circles one component
+  after the other (the shapes of a group, or the parts it finds in a picture).
 - **Manual control:** markers in the speaker text override the automatic matching.
 - **Exact sync:** sentence-level TTS, frame-accurate audio/video, subtitles (SRT + MP4 track),
   loudness normalization.
@@ -231,7 +233,7 @@ All options are environment variables (full list in the header of `digilector.py
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `STYLE` | `box` | `box`, `spot` (dim the rest), `dot` (laser pointer), `both` |
+| `STYLE` | `box` | `box`, `spot` (dim the rest), `dot` (laser pointer), `both` (box + dot), `spotdot` (spotlight + dot) |
 | `MAP` | `auto` | `auto` (LLM if available), `llm`, `lexical`, `none` |
 | `LLM_URL` / `LLM_SERVER` | `127.0.0.1:8000/v1` / – | LLM endpoint / start command if digilector should run it |
 | `LLM_VISION` | `0` | also send the slide image with numbered elements |

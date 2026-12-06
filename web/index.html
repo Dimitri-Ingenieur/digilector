@@ -126,6 +126,7 @@ dialog .row button.primary{background:var(--slab);color:var(--on-slab);border-co
           <option value="spot">Spotlight</option>
           <option value="dot">Laserpunkt</option>
           <option value="both">Rahmen und Laserpunkt</option>
+          <option value="spotdot">Spotlight und Laserpunkt</option>
         </select>
         <label for="color">Farbe</label>
         <input id="color" type="color" data-key="HL_COLOR">
@@ -222,7 +223,7 @@ const KIND={'.pptx':'deck','.pdf':'pdf','.txt':'notes','.md':'notes'};
 for(const x of['.png','.jpg','.jpeg','.webp','.mp4','.mov','.m4v','.webm','.mkv'])KIND[x]='avatar';
 const isPhoto=n=>/\.(png|jpe?g|webp)$/i.test(n);
 const ROLE={deck:'Präsentation',pdf:'PDF-Export',notes:'Sprechertext',avatar:'Avatar'};
-const LABEL={STYLE:{box:'Rahmen',spot:'Spotlight',dot:'Laserpunkt',both:'Rahmen und Laserpunkt'},
+const LABEL={STYLE:{box:'Rahmen',spot:'Spotlight',dot:'Laserpunkt',both:'Rahmen und Laserpunkt',spotdot:'Spotlight und Laserpunkt'},
   SUBS:{soft:'Untertitel als Spur',burn:'Untertitel eingebrannt',off:'ohne Untertitel'},
   MAP:{auto:'Zuordnung automatisch',llm:'Zuordnung per LLM',lexical:'Zuordnung per Stichworte',none:'ohne Markierung'}};
 let C=null, picked=[], sending=false, timer=0, anyActive=false, voiceKey='';

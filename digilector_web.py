@@ -57,7 +57,7 @@ LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))     # audil
 
 SIZES = {'1920x1080': ('1920', '1080'), '1280x720': ('1280', '720'), '3840x2160': ('3840', '2160')}
 CHOICES = {
-    'STYLE': ('box', 'spot', 'dot', 'both'),
+    'STYLE': ('box', 'spot', 'dot', 'both', 'spotdot'),
     'MAP': ('auto', 'llm', 'lexical', 'none'),
     'LLM_VISION': ('0', '1'),
     'SUBS': ('soft', 'burn', 'off'),
