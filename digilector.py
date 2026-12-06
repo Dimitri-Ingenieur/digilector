@@ -63,8 +63,12 @@ Environment variables (default in brackets):
     AVATAR_FADE (0.4): where one piece ends and the next begins, the one fades into the other within
       this many seconds, in the pause around the cut (0: hard cut)
     AVATAR_GLANCE (1): the prompt of a piece in which the narration names a component (where the laser dot
-      circles it, in every style) asks for a brief, subtle glance at the slide (the node titled "digilector
-      prompt", else the only "prompt" input, else the text encoder of the positive prompt); 0: off
+      circles it, in every style) asks for one short glance at the slide, with the eyes only (the node
+      titled "digilector prompt", else the only "prompt" input, else the text encoder of the positive
+      prompt); 0: off
+    AVATAR_SEED: every piece is animated with a seed of its own, from its speech and the photo (the same
+      piece the same seed, so it stays cached; the inputs seed and noise_seed of the workflow); a number:
+      another take of every piece; workflow: the seed saved in the workflow for all pieces
     AVATAR_KEY (auto): a photo with a transparent background is animated in front of a green screen
       (blue if the person shows green) and keyed out again: the head appears without a background on
       the slides, at the bottom edge. auto | green | blue | off (keep the photo's own background)
@@ -1742,20 +1746,21 @@ def avatar_profile(wf):
     (5.2 to 15 s) -> {'name', 'chunk' (s), 'max' (s, 0 = no limit), 'min' (s: a shorter piece is animated
     with silence after its speech, the clip cut again), 'offset' (s)}. The offset keeps picture and sound as
     in the video the workflow saves itself, which is how it looks in ComfyUI: H3 Audio Drive returns the
-    sound audio_offset_frames (at 24 fps) later than the picture, so the avatar comes that much earlier."""
+    sound audio_offset_frames (at 24 fps) later than the picture, so the avatar comes that much earlier.
+    'times': the prompt can say when something happens (H3's own prompts: "At 00:04.500, ...")."""
     lag = next((n['inputs'].get('audio_offset_frames') for n in wf.values()
                 if n['class_type'].startswith('H3AudioDrive')), 0)
     offset = 0.0 if isinstance(lag, bool) or not isinstance(lag, (int, float)) else 0.0 - lag / 24
     if any(n['class_type'].startswith(('MiniMaxH3', 'H3Audio')) for n in wf.values()):
-        return {'name': 'MiniMax H3', 'chunk': 14.0, 'max': 15.0, 'min': 5.16, 'offset': offset}
-    return {'name': '', 'chunk': 120.0, 'max': 0.0, 'min': 0.0, 'offset': offset}
+        return {'name': 'MiniMax H3', 'chunk': 14.0, 'max': 15.0, 'min': 5.16, 'offset': offset, 'times': True}
+    return {'name': '', 'chunk': 120.0, 'max': 0.0, 'min': 0.0, 'offset': offset, 'times': False}
 
 
 def load_workflow():
     """AVATAR_WORKFLOW, a ComfyUI workflow in API format -> {wf, img (photo node), aud (speech node), txt
-    ((node, input) of the prompt text or None), key (cache key), profile}. The photo goes into the node titled
-    "digilector image", else into the only LoadImage node, the speech into the node titled "digilector audio",
-    else into the only LoadAudio node."""
+    ((node, input) of the prompt text or None), seeds ((node, input) of every seed), key (cache key),
+    profile}. The photo goes into the node titled "digilector image", else into the only LoadImage node, the
+    speech into the node titled "digilector audio", else into the only LoadAudio node."""
     p = workflow_path()
     if not p.is_file():
         w = E('AVATAR_WORKFLOW')
@@ -1803,8 +1808,10 @@ def load_workflow():
     # cache key: what changes the video - not the titles, not the example files the workflow was saved with
     plain = json.loads(json.dumps({k: {'class_type': n['class_type'], 'inputs': n['inputs']} for k, n in wf.items()}))
     plain[img]['inputs']['image'] = plain[aud]['inputs']['audio'] = ''
-    return {'wf': wf, 'img': img, 'aud': aud, 'txt': prompt(), 'key': hsh(json.dumps(plain, sort_keys=True)),
-            'profile': avatar_profile(wf)}
+    seeds = [(k, x) for k, n in wf.items() for x in ('seed', 'noise_seed')
+             if isinstance(n['inputs'].get(x), int) and not isinstance(n['inputs'][x], bool)]
+    return {'wf': wf, 'img': img, 'aud': aud, 'txt': prompt(), 'seeds': seeds,
+            'key': hsh(json.dumps(plain, sort_keys=True)), 'profile': avatar_profile(wf)}
 
 
 def title(n):
@@ -2180,34 +2187,46 @@ def avatar_pieces(items, narration, prof):
     return out
 
 
-def avatar_glance(marks, p):
+def avatar_seed():
+    """AVATAR_SEED -> None: every piece the seed saved in the workflow (workflow); else what the seeds of the
+    pieces come from besides the pieces themselves: '' (default) or a number, another one for another take."""
+    s = (E('AVATAR_SEED') or '').strip()
+    if s.lower() == 'workflow':
+        return None
+    if s and not re.fullmatch(r'\d{1,18}', s):
+        die(f"AVATAR_SEED must be a number or workflow, not {E('AVATAR_SEED')!r}")
+    return s
+
+
+def avatar_glance(marks, p, times=False):
     """What the prompt of avatar piece p adds where the narration names a component in it (marks: (time, box)
-    in the video): the person glances briefly at the slide, towards the component as seen from the corner of
-    the avatar - early, about halfway or towards the end of the piece, or now and then if it names more than
-    one. Only the eyes, the head turns very slightly at most -> (sentence, short note for avatar.tsv), ('', '')
-    if the piece names none."""
+    in the video): once, as it names the first one, the person glances at the slide for a moment - the eyes
+    only, slightly, towards the component as seen from the corner of the avatar - and straight back into the
+    camera. The moment as a time code if the prompt can say when (times: MiniMax H3), else early on, about
+    halfway through or towards the end of the piece -> (sentence, short note for avatar.tsv), ('', '') if the
+    piece names none."""
     t0, t1 = p['frame'] / FPS, (p['frame'] + p['n']) / FPS
-    mine = [(t, b) for t, b in marks if t0 <= t < t1]
-    if not mine:
+    t, b = next(((t, b) for t, b in marks if t0 <= t < t1), (None, None))
+    if t is None:
         return '', ''
     h, pos = int(E('AVATAR_H', '320')), E('AVATAR_POS', 'br')
     fx = W - 30 - 0.375 * h if pos[1:] == 'r' else 30 + 0.375 * h      # the face, about (a photo of 3:4)
     fy = H - 0.55 * h if pos[:1] == 'b' else 30 + 0.45 * h
-    dx = sum((b[0] + b[2]) / 2 - fx for _, b in mine) / len(mine)
-    dy = sum((b[1] + b[3]) / 2 - fy for _, b in mine) / len(mine)
+    dx, dy = (b[0] + b[2]) / 2 - fx, (b[1] + b[3]) / 2 - fy
     side = 'left' if dx < 0 else 'right'
     if abs(dy) < 0.4 * abs(dx):
-        where = f'the {side} of the image'
+        where = f'the {side} of the frame'
     elif abs(dx) < 0.4 * abs(dy):
-        where = f"the {'top' if dy < 0 else 'bottom'} of the image"
+        where = f"the {'top' if dy < 0 else 'bottom'} of the frame"
     else:
-        where = f"the {'upper' if dy < 0 else 'lower'} {side} of the image"
-    u = (mine[0][0] - t0) / max(1e-6, t1 - t0)
-    when = ('Now and then' if len(mine) > 1 else 'Early on' if u < 0.3 else 'About halfway through' if u < 0.7
-            else 'Towards the end')
-    return (f'{when}, while speaking, they glance briefly with their eyes towards {where}, where the slide is, '
-            'and then look straight back into the camera: a subtle movement of the eyes, the head turns only '
-            f'very slightly.', f'{when.lower()}: {where}')
+        where = f"the {'upper' if dy < 0 else 'lower'} {side} of the frame"
+    u = t - t0
+    r = u / max(1e-6, t1 - t0)
+    when = (f'At {int(u // 60):02d}:{u % 60:06.3f}' if times else
+            'Early on' if r < 0.3 else 'About halfway through' if r < 0.7 else 'Towards the end')
+    return (f'{when}, just for a moment, they glance with their eyes only, slightly towards {where}, and '
+            'straight back into the camera, without turning the head: a small, subtle movement.',
+            f'{when[0].lower()}{when[1:]}: {where}')
 
 
 def with_glance(text, s):
@@ -2225,7 +2244,7 @@ def make_avatar(look, items, narration, work, wfl):
     by workflow, photo and speech, so a changed slide only costs its own pieces -> the pieces with their video.
     In a piece in which the narration names a component - where the laser dot circles it (dot_targets), in
     every style, so that the style needs no new avatar - the person glances at the slide (AVATAR_GLANCE, see
-    avatar_glance)."""
+    avatar_glance). Every piece has a seed of its own (AVATAR_SEED, see avatar_seed)."""
     wf, img, aud, wkey = wfl['wf'], wfl['img'], wfl['aud'], wfl['key']
     pieces = avatar_pieces(items, narration, wfl['profile'])
     d = work / 'avatar'
@@ -2238,18 +2257,22 @@ def make_avatar(look, items, narration, work, wfl):
         log('   AVATAR_GLANCE: the workflow has no prompt to tell the avatar to glance at the slide '
             '(give its node the title "digilector prompt")')
         glance = False
+    base = avatar_seed() if wfl['seeds'] else None
     for p in pieces:
-        p['glance'], p['look'] = avatar_glance(marks, p) if glance else ('', '')
-        p['key'] = hsh(wkey, pkey, hashlib.sha1(p['pcm']).hexdigest(), *[p['glance']] * bool(p['glance']))
+        p['glance'], p['look'] = avatar_glance(marks, p, wfl['profile']['times']) if glance else ('', '')
+        p['key'] = hsh(wkey, pkey, hashlib.sha1(p['pcm']).hexdigest(), *[p['glance']] * bool(p['glance']),
+                       *(['seed', base] if base is not None else []))
+        p['seed'] = int(p['key'], 16) % 2_000_000_000 if base is not None else None   # room for seed + segment
         p['file'] = next((f for f in (d / (p['key'] + x) for x in VIDEO_EXT) if f.is_file()), None)
         if p['file']:
             os.utime(p['file'])      # in use: the housekeeping of the web UI keeps it
     if glance:
         log(f"   the avatar glances at the slide in {sum(1 for p in pieces if p['glance'])} of {len(pieces)} pieces, "
             f'where the narration names a component')
-    (work / 'avatar.tsv').write_text('piece\tslide\tt_start\tt_end\tkey\tglance\n' + ''.join(
-        f"{i}\t{p['slide']}\t{p['frame'] / FPS:.2f}\t{(p['frame'] + p['n']) / FPS:.2f}\t{p['key']}\t{p['look']}\n"
-        for i, p in enumerate(pieces, 1)), encoding='utf-8')
+    own = next((wf[n]['inputs'][k] for n, k in wfl['seeds']), '')        # AVATAR_SEED=workflow
+    (work / 'avatar.tsv').write_text('piece\tslide\tt_start\tt_end\tkey\tglance\tseed\n' + ''.join(
+        f"{i}\t{p['slide']}\t{p['frame'] / FPS:.2f}\t{(p['frame'] + p['n']) / FPS:.2f}\t{p['key']}\t{p['look']}\t"
+        f"{own if p['seed'] is None else p['seed']}\n" for i, p in enumerate(pieces, 1)), encoding='utf-8')
     todo = [p for p in pieces if p['file'] is None]
     if not todo:
         return pieces
@@ -2271,6 +2294,8 @@ def make_avatar(look, items, narration, work, wfl):
                 if p['glance']:
                     n, k = wfl['txt']
                     job[n]['inputs'][k] = with_glance(job[n]['inputs'][k], p['glance'])
+                for n, k in wfl['seeds'] if p['seed'] is not None else ():
+                    job[n]['inputs'][k] = p['seed']
                 f = comfy_output(comfy_run(job, f"slide {p['slide']} at {clock(p['frame'] / FPS)}"), wf)
                 p['file'] = d / (p['key'] + Path(f['filename']).suffix.lower())
                 comfy_download(f, p['file'])
@@ -2418,6 +2443,7 @@ def run_deck():
         prof = wfl['profile']
         seconds('AVATAR_CHUNK', 0)
         seconds('AVATAR_FADE', 0)
+        avatar_seed()
         look = avatar_photo(Path(E('AVATAR')).expanduser().resolve())
         log(f"   avatar: {workflow_path().name}" + (f" ({prof['name']})" if prof['name'] else ''))
         if look['screen']:

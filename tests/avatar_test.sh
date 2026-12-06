@@ -4,8 +4,9 @@
 # half of the photo with another color for every prompt. Pieces, uploads, the order of the VRAM
 # releases, the position of every piece in the video, the cache, a clip shorter than its speech, the
 # checks of the workflow, ComfyUI errors, a cancel, the MiniMax H3 workflow, AVATAR_OFFSET, the pieces
-# fading into each other (AVATAR_FADE), a photo with a transparent background keyed out (AVATAR_KEY) and a
-# glance at the slide where the narration names a component (AVATAR_GLANCE).
+# fading into each other (AVATAR_FADE), a photo with a transparent background keyed out (AVATAR_KEY), a
+# glance at the slide where the narration names a component (AVATAR_GLANCE) and a seed of its own for
+# every piece (AVATAR_SEED).
 #   tests/avatar_test.sh [output_dir]
 # Ports: SPEECH_PORT (18290), COMFY_PORT (18288), COMFY_PORT2 (18289, started by digilector itself),
 # FREE_PORT (18299, must stay unused).
@@ -67,7 +68,7 @@ That covers the basics for today.
 [[Charging]] When charging, the lithium ions move from the cathode to the anode.
 [[-]] That covers the basics for today.
 EOF
-for k in 1 2 3 4 5 6 7 8 9 10 11 12; do
+for k in 1 2 3 4 5 6 7 8 9 10 11 12 13; do
   ffmpeg -v error -y -f lavfi -i "testsrc2=size=400x500" -vf "hue=h=$((k * 50))" -frames:v 1 "photo$k.png" || exit 1
 done
 ffmpeg -v error -y -f lavfi -i testsrc=size=320x320:rate=25:duration=3 -pix_fmt yuv420p Kopf.mp4 || exit 1
@@ -268,35 +269,39 @@ print(not bad and len(rows) > 0 or bad)
 EOF
 }
 
-# glances WF NODE INPUT: True if every piece animated since MARK got the prompt of the workflow WF (the text
-# in input INPUT of its node NODE) with a glance at the slide added exactly when the narration names a
-# component during the piece (t_named of demo_digilector/dot.tsv, a run with the laser dot) - before what
-# the prompt says about the end of the clip, else at its end; towards the left, where the slide is as seen
-# from the avatar in the bottom right corner - and avatar.tsv notes it; pieces with a glance and without
+# glances WF NODE INPUT [times]: True if every piece animated since MARK got the prompt of the workflow WF
+# (the text in input INPUT of its node NODE) with one glance at the slide added exactly when the narration
+# names a component during the piece (t_named of demo_digilector/dot.tsv, a run with the laser dot) - before
+# what the prompt says about the end of the clip, else at its end; towards the left, where the slide is as
+# seen from the avatar in the bottom right corner; with times at the moment the piece names the first one
+# (a time code from the start of the piece) - and avatar.tsv notes it; pieces with a glance and without
 glances() {
   python3 - "$LOG" "$MARK" "$@" <<'EOF'
 import json, re, sys
-log, mark, wf, node, inp = sys.argv[1:]
+log, mark, wf, node, inp, *times = sys.argv[1:]
 c = [json.loads(line) for line in open(log, encoding='utf-8').read().splitlines()[int(mark):]]
 texts = {x['payload']['audio']: x['payload']['texts'].get(node) for x in c if x['path'] == '/prompt'}
 orig = json.load(open(wf, encoding='utf-8'))[node]['inputs'][inp]
 rows = [r.split('\t') for r in open('demo_digilector/avatar.tsv', encoding='utf-8').read().splitlines()[1:]]
 dot = [r.split('\t') for r in open('demo_digilector/dot.tsv', encoding='utf-8').read().splitlines()[1:]]
 marks = [float(r[1]) for r in dot]
-glance = re.compile(r'(Now and then|Early on|About halfway through|Towards the end), while speaking, they glance '
-                    r'briefly with their eyes towards the (upper |lower )?left of the image, where the slide is, '
-                    r'and then look straight back into the camera: a subtle movement of the eyes, the head turns '
-                    r'only very slightly\.')
+glance = re.compile(r'(At (\d\d):(\d\d\.\d\d\d)|Early on|About halfway through|Towards the end), just for a '
+                    r'moment, they glance with their eyes only, slightly towards the (upper |lower )?left of the '
+                    r'frame, and straight back into the camera, without turning the head: a small, subtle '
+                    r'movement\.')
 bad, n = [], 0
-for piece, slide, t0, t1, key, note in rows:
-    want = any(float(t0) <= t < float(t1) for t in marks)
+for piece, slide, t0, t1, key, note, seed in rows:
+    want = [t for t in marks if float(t0) <= t < float(t1)]
     text = texts.get(f'digilector/{key}.wav')
     m = glance.search(text or '')
+    if m and bool(times) != bool(m.group(2)) or m and times and want and abs(
+            int(m.group(2)) * 60 + float(m.group(3)) - (want[0] - float(t0))) > 0.011:
+        bad.append(f'piece {piece} ({t0}-{t1} s): the moment {m.group(1)!r}, named at {want}')
     i = orig.find('At the end')
     exp = orig if not m else orig[:i] + m.group() + ' ' + orig[i:] if i >= 0 else orig.rstrip() + ' ' + m.group()
-    if text != exp or bool(m) != want or bool(note) != want:
-        bad.append(f'piece {piece} ({t0}-{t1} s): dot {want}, avatar.tsv {note!r}, prompt {text!r}')
-    n += want
+    if text != exp or bool(m) != bool(want) or bool(note) != bool(want):
+        bad.append(f'piece {piece} ({t0}-{t1} s): named at {want}, avatar.tsv {note!r}, prompt {text!r}')
+    n += bool(want)
 print(not bad and 0 < n < len(rows) or bad or f'{n} of {len(rows)} pieces with a glance')
 EOF
 }
@@ -613,7 +618,33 @@ expect "17 another style: the same glances, every piece from the cache" "0 True"
   "$(q 'len(c)') $(cmp -s glance1.tsv demo_digilector/avatar.tsv && echo True)"
 dl run39 AVATAR=photo12.png STYLE=dot AVATAR_WORKFLOW=h3
 expect "17 MiniMax H3 digilector run" 0 "$RC"
-expect "17 MiniMax H3: before what the prompt says about the end of the clip" True "$(glances "$WF3" 9 prompt)"
+expect "17 MiniMax H3: before what the prompt says about the end of the clip, at the moment as a time code" True \
+  "$(glances "$WF3" 9 prompt times)"
+expect "17 MiniMax H3: every piece its own noise seed" True \
+  "$(q 'len({x["payload"]["seeds"]["12"] for x in prompts} - {42}) == len(prompts) == len(rows) > 1')"
+
+echo "== 18 every piece a seed of its own (AVATAR_SEED)"
+dl run40 AVATAR=photo13.png
+expect "18 digilector run" 0 "$RC"
+expect "18 every piece its own seed, as avatar.tsv lists it, not the one of the workflow (42)" True \
+  "$(q 'len(prompts) == len(rows) > 1 and [x["payload"]["seeds"] for x in prompts] == [{"9": int(r[6])} for r in rows]
+        and len({r[6] for r in rows} - {"42"}) == len(rows)')"
+cp demo_digilector/avatar.tsv seed1.tsv
+dl run41 AVATAR=photo13.png COMFY_URL="http://127.0.0.1:$NP"
+expect "18 the same again: every piece from the cache, the same seeds" "0 True" \
+  "$(q 'len(c)') $(cmp -s seed1.tsv demo_digilector/avatar.tsv && echo True)"
+dl run42 AVATAR=photo13.png AVATAR_SEED=7
+expect "18 AVATAR_SEED=7: another take of every piece, every one with another seed" True \
+  "$(q 'len(prompts) == len(rows) > 1 and not {r[6] for r in rows} & {r.split("\t")[6]
+        for r in open("seed1.tsv").read().splitlines()[1:]}')"
+dl run43 AVATAR=photo13.png AVATAR_SEED=workflow
+expect "18 AVATAR_SEED=workflow: every piece with the seed of the workflow" True \
+  "$(q 'len(prompts) == len(rows) > 1 and all(x["payload"]["seeds"] == {"9": 42} for x in prompts)
+        and {r[6] for r in rows} == {"42"}')"
+dl run44 AVATAR=photo13.png AVATAR_SEED=often
+expect "18 neither a number nor workflow: before the first stage" "1 True" \
+  "$((RC != 0)) $(grep -qF "AVATAR_SEED must be a number or workflow, not 'often'" run44.log \
+  && ! grep -q 'reading PPTX' run44.log && echo True)"
 
 if [ "$FAILED" -gt 0 ]; then
   echo "$FAILED checks failed, logs in $OUT"

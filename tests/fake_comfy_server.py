@@ -22,8 +22,9 @@ node (25 without one), saved as output/<filename_prefix>_00001_.mp4 like Save Vi
 FAKE_COMFY_DELAY: seconds per prompt (0), FAKE_COMFY_FAIL=oom: every prompt fails with CUDA out of
 memory, FAKE_COMFY_FADE=1: every video fades in from black during its first second.
 Every request is appended to --log as a JSON line (server, method, path, payload; for /prompt the classes
-of the workflow, its image and audio and its texts: the inputs text and prompt by node); every prompt run
-as method EXEC with image, audio, seconds, color, fps, output, out_seconds.
+of the workflow, its image and audio, its texts and its seeds: the inputs text and prompt, seed and
+noise_seed by node); every prompt run as method EXEC with image, audio, seconds, color, fps, output,
+out_seconds.
 
   python3 tests/fake_comfy_server.py --port 18188 --log calls.jsonl [--dir fake_comfy]
 """
@@ -264,7 +265,9 @@ class Handler(BaseHTTPRequestHandler):
                                   'classes': sorted(str(n.get('class_type')) for n in nodes.values()),
                                   'image': files.get('LoadImage'), 'audio': files.get('LoadAudio'),
                                   'texts': {k: n['inputs'][x] for k, n in nodes.items() for x in ('text', 'prompt')
-                                            if isinstance(n['inputs'].get(x), str)}})
+                                            if isinstance(n['inputs'].get(x), str)},
+                                  'seeds': {k: n['inputs'][x] for k, n in nodes.items() for x in ('seed', 'noise_seed')
+                                            if isinstance(n['inputs'].get(x), int)}})
         else:
             record('POST', path, body)
         if path == '/prompt':

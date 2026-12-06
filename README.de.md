@@ -276,7 +276,8 @@ Alle Optionen sind Umgebungsvariablen (vollständige Liste im Kopf von `digilect
 | `AVATAR_OFFSET` | `0` | den Avatar so viele Sekunden später als die Sprache zeigen (negativ: früher); ohne Angabe wie im Video, das der Workflow speichert (H3: sein `audio_offset_frames`) |
 | `AVATAR_FADE` | `0.4` | wo ein Stück endet und das nächste beginnt, blendet das eine in so vielen Sekunden in das andere über, in der Pause dort; `0`: harter Schnitt |
 | `AVATAR_KEY` | `auto` | ein Foto mit transparentem Hintergrund wird vor einem Greenscreen animiert (blau, wenn die Person Grün zeigt), der wieder herausgerechnet wird: `auto`, `green`, `blue`, `off` (das Foto, wie es ist) |
-| `AVATAR_GLANCE` | `1` | in einem Stück, in dem der Sprechertext eine Komponente nennt (wo der Laserpunkt sie umkreist, in jedem Stil), bittet der Prompt die Person um einen kurzen Blick zur Folie – mit den Augen, der Kopf dreht sich höchstens ganz leicht; `0`: die Prompts, wie sie sind |
+| `AVATAR_GLANCE` | `1` | in einem Stück, in dem der Sprechertext eine Komponente nennt (wo der Laserpunkt sie umkreist, in jedem Stil), bittet der Prompt die Person um einen kurzen Blick zur Folie, nur mit den Augen; `0`: die Prompts, wie sie sind |
+| `AVATAR_SEED` | – | jedes Stück wird mit einem eigenen Seed animiert, aus seiner Sprache und dem Foto; eine Zahl: eine neue Fassung jedes Stücks; `workflow`: der im Workflow gespeicherte Seed für alle Stücke |
 | `COMFY_RELEASE` | `1` | Modelle von ComfyUI danach entladen; `0` lässt sie geladen |
 | `DEBUG` / `STOP_AFTER` | `0` / – | Debug-Bilder / nach `extract`, `map` oder `tts` anhalten |
 
@@ -329,12 +330,18 @@ wie es ist. Ein JPG oder ein PNG ohne Transparenz behält wie bisher seinen Hint
 
 **Ein Blick zur Folie:** Der Prompt jedes Stücks, in dem der Sprechertext eine Komponente nennt – wo der
 Laserpunkt sie umkreist, in jedem Stil, damit ein anderer Stil keinen neuen Avatar braucht –, bekommt einen
-Satz dazu: früh, etwa in der Mitte oder gegen Ende des Stücks blickt die Person kurz zur Folie – dorthin, wo
-die Komponente liegt, von der Ecke des Avatars aus gesehen – und wieder in die Kamera, eine dezente
-Bewegung der Augen, der Kopf dreht sich höchstens ganz leicht. Wie genau das befolgt wird, liegt am
-Modell, und der Zeitpunkt trifft die Nennung nur ungefähr: je kürzer die Stücke (`AVATAR_CHUNK`), desto
-genauer. `avatar.tsv` im Arbeitsordner listet die Stücke mit Blick. `AVATAR_GLANCE=0` lässt die Prompts,
-wie sie sind.
+Satz dazu: Einmal, wenn die erste genannt wird, blickt die Person für einen Moment zur Folie – nur mit den
+Augen, ein wenig, in Richtung der Komponente, von der Ecke des Avatars aus gesehen – und gleich wieder in
+die Kamera, ohne den Kopf zu drehen. MiniMax H3 bekommt den Zeitpunkt als Zeitmarke (seine Prompts kennen
+sie), andere Modelle nur früh, etwa in der Mitte oder gegen Ende des Stücks. Wie genau das befolgt wird,
+liegt am Modell. `avatar.tsv` im Arbeitsordner listet die Stücke mit Blick; `AVATAR_GLANCE=0` lässt die
+Prompts, wie sie sind.
+
+**Jedes Stück eine eigene Fassung:** Die Workflows haben einen festen Seed (42), damit finge jedes Stück
+mit demselben Rauschen und denselben Bewegungen an. digilector gibt jedem Stück einen eigenen Seed, aus
+seiner Sprache und dem Foto: Dasselbe Stück bekommt denselben Seed wieder und bleibt im Cache, die Stücke
+unterscheiden sich. `AVATAR_SEED=2` (eine beliebige Zahl) erzeugt eine neue Fassung jedes Stücks,
+`AVATAR_SEED=workflow` nimmt für alle den Seed des Workflows; `avatar.tsv` listet die Seeds.
 
 Zwei Workflows liegen bei, `AVATAR_WORKFLOW` wählt (in der Weboberfläche: „Avatar-Modell“):
 
@@ -399,7 +406,11 @@ der Workflow schneidet es mittig auf 480 × 832 zu (`width`, `height` im Node �
 LongCat erzeugt 25 Bilder pro Sekunde: Mit `FPS=25` werden sie 1:1 übernommen, bei 30 fps wird jedes
 fünfte Bild doppelt gezeigt. Die Bildrate vor dem ersten Lauf festlegen: Die Stücke enden auf ganzen
 Bildern, eine andere Bildrate ergibt also neue Stücke. Die Modellkarte nennt keine Sprachen; die
-Lippensynchronität deutscher Sprache zuerst an einem kurzen Foliensatz prüfen.
+Lippensynchronität deutscher Sprache zuerst an einem kurzen Foliensatz prüfen. Der Prompt im Node
+„Prompt“ beschreibt einen lebendigen Vortrag; das LongCat-Team empfiehlt längere, beschreibende Prompts
+mit Wörtern wie *speaking* und *talking*, ergänze dort also die Person (auf Englisch: Alter, Haare,
+Kleidung). Gegen sich wiederholende Bewegungen empfiehlt es `ref_img_index` 30 in „LongCat Avatar Video“
+(Standard 10: das Gesicht bleibt näher am Foto).
 
 ### MiniMax H3
 
@@ -472,7 +483,7 @@ Vorlesung von 30 Minuten ergibt rund 130 Stücke – probiere zuerst einen kurze
   die Stimme später), zeigt digilector den Avatar entsprechend früher. Liegen Lippen und Stimme im
   fertigen Video auseinander, `AVATAR_OFFSET` in Schritten von 0,05 s setzen (positiv: der Avatar
   später): Die Stücke kommen aus dem Cache.
-- Der Prompt in „MiniMax H3 Image to Video“ beschreibt einen ruhigen Vortrag in die Kamera; ändert H3
+- Der Prompt in „MiniMax H3 Image to Video“ beschreibt einen lebendigen Vortrag in die Kamera; ändert H3
   Person, Kleidung oder Stimmung, beschreibe sie dort (auf Englisch).
 
 ### Eigener Workflow
@@ -489,7 +500,7 @@ der Weboberfläche wählbar:
   „digilector video“;
 - der Blick zur Folie (`AVATAR_GLANCE`) kommt in den Text seines Prompts: in den Node mit dem Titel
   „digilector prompt“, sonst in den einzigen Node mit einem `prompt`-Text, sonst in den Text-Encoder des
-  positiven Prompts;
+  positiven Prompts; der Seed des Stücks (`AVATAR_SEED`) in jeden Eingang `seed` und `noise_seed`;
 - das Video ist so lang wie der Ton: Ein längeres wird gekürzt, bei einem kürzeren bleibt das letzte
   Bild stehen und digilector warnt;
 - Modelle, die über lange Clips abdriften, brauchen kürzere Stücke, etwa `AVATAR_CHUNK=60` für

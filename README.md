@@ -266,7 +266,8 @@ All options are environment variables (full list in the header of `digilector.py
 | `AVATAR_OFFSET` | `0` | show the avatar this many seconds later than the speech (negative: earlier); default: as in the video the workflow saves (H3: its `audio_offset_frames`) |
 | `AVATAR_FADE` | `0.4` | where one piece ends and the next begins, the one fades into the other within this many seconds, in the pause there; `0`: hard cut |
 | `AVATAR_KEY` | `auto` | a photo with a transparent background is animated in front of a green screen (blue if the person shows green) that is keyed out again: `auto`, `green`, `blue`, `off` (the photo as it is) |
-| `AVATAR_GLANCE` | `1` | in a piece in which the narration names a component (where the laser dot circles it, in every style), the prompt asks the person to glance briefly at the slide – the eyes, the head turns very slightly at most; `0`: the prompts as they are |
+| `AVATAR_GLANCE` | `1` | in a piece in which the narration names a component (where the laser dot circles it, in every style), the prompt asks the person for one short glance at the slide, with the eyes only; `0`: the prompts as they are |
+| `AVATAR_SEED` | – | every piece is animated with a seed of its own, from its speech and the photo; a number: another take of every piece; `workflow`: the seed saved in the workflow for all pieces |
 | `COMFY_RELEASE` | `1` | unload ComfyUI's models afterwards; `0` keeps them loaded |
 | `DEBUG` / `STOP_AFTER` | `0` / – | debug images / stop after `extract`, `map` or `tts` |
 
@@ -318,12 +319,18 @@ the corner, as before.
 
 **A glance at the slide:** the prompt of every piece in which the narration names a component – where
 the laser dot circles it, in every style, so that another style needs no new avatar – gets one more
-sentence: early on, about halfway through or towards the end of the piece the person glances briefly
-towards the slide – where the component is, as seen from the corner of the avatar – and back into the
-camera, a subtle movement of the eyes, the head turns very slightly at most. How closely it is followed
-is up to the model, and the moment is only roughly the one of the name: the shorter the pieces
-(`AVATAR_CHUNK`), the closer. `avatar.tsv` in the work folder lists the pieces with a glance.
+sentence: once, as the first one is named, the person glances at the slide for a moment – with the eyes
+only, slightly, towards the component as seen from the corner of the avatar – and straight back into the
+camera, without turning the head. MiniMax H3 gets the moment as a time code (its prompts know them),
+other models only early on, about halfway through or towards the end of the piece. How closely it is
+followed is up to the model. `avatar.tsv` in the work folder lists the pieces with a glance;
 `AVATAR_GLANCE=0` leaves the prompts as they are.
+
+**Every piece a take of its own:** the workflows come with a fixed seed (42), so every piece would start
+from the same noise and with the same movements. digilector gives every piece a seed of its own, derived
+from its speech and the photo: the same piece gets the same seed again and stays cached, the pieces
+differ. `AVATAR_SEED=2` (any number) makes a new take of every piece, `AVATAR_SEED=workflow` uses the
+seed of the workflow for all; `avatar.tsv` lists the seeds.
 
 Two workflows come with digilector, `AVATAR_WORKFLOW` chooses (in the web interface: "Avatar-Modell"):
 
@@ -385,7 +392,10 @@ it to 480 × 832 in the center (`width`, `height` in the node "LongCat Avatar Vi
 25 frames per second: with `FPS=25` they are taken over 1:1, at 30 fps every fifth frame is shown
 twice. Choose the frame rate before the first run: the pieces end on whole frames, so another frame
 rate means new pieces. The model card names no languages; check the lip sync of German speech on a
-short deck first.
+short deck first. The prompt in the node "Prompt" describes a lively lecture; the LongCat team
+recommends longer, descriptive prompts with words like *speaking* and *talking*, so add the person there
+(in English: age, hair, clothes). Against movements that repeat it recommends `ref_img_index` 30 in
+"LongCat Avatar Video" (default 10: the face stays closer to the photo).
 
 ### MiniMax H3
 
@@ -457,7 +467,7 @@ H3 animate a shorter piece with silence after its speech up to 5.2 s; the clip i
   voice later), digilector shows the avatar that much earlier. If lips and voice are apart in the
   finished video, set `AVATAR_OFFSET` in steps of 0.05 s (positive: the avatar later): the pieces
   come from the cache.
-- The prompt in "MiniMax H3 Image to Video" describes a calm lecture to the camera; describe the
+- The prompt in "MiniMax H3 Image to Video" describes a lively lecture to the camera; describe the
   person, the clothes or the mood there (in English) if H3 changes them.
 
 ### Your own workflow
@@ -474,7 +484,7 @@ web interface:
   "digilector video";
 - the glance at the slide (`AVATAR_GLANCE`) goes into the text of its prompt: the node titled
   "digilector prompt", else the only node with a `prompt` text, else the text encoder of the positive
-  prompt;
+  prompt; the seed of the piece (`AVATAR_SEED`) into every input `seed` and `noise_seed`;
 - the video is as long as the audio: a longer one is cut, for a shorter one the last frame is held
   and digilector warns;
 - models that drift over long clips need shorter pieces, e.g. `AVATAR_CHUNK=60` for InfiniteTalk.
