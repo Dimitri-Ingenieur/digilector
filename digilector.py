@@ -2227,7 +2227,7 @@ def avatar_glance(marks, p, times=False, level='1'):
     if t is None:
         return '', ''
     h, pos = int(E('AVATAR_H', '320')), E('AVATAR_POS', 'br')
-    fx = W - 30 - 0.375 * h if pos[1:] == 'r' else 30 + 0.375 * h      # the face, about (a photo of 3:4)
+    fx = W - 30 - h / 3 if pos[1:] == 'r' else 30 + h / 3      # the face, about (both workflows: 2:3)
     fy = H - 0.55 * h if pos[:1] == 'b' else 30 + 0.45 * h
     dx, dy = (b[0] + b[2]) / 2 - fx, (b[1] + b[3]) / 2 - fy
     side = 'left' if dx < 0 else 'right'
