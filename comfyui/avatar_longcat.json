@@ -70,7 +70,7 @@
       "dmd_lora": "longcat-video-avatar/longcat_video_avatar_1.6_dmd_lora_bf16.safetensors",
       "opsd_lora": "longcat-video-avatar/longcat_video_avatar_1.6_opsd_lora_bf16.safetensors",
       "seed": 42,
-      "width": 480,
+      "width": 576,
       "height": 832,
       "max_segments": 0,
       "sampler_name": "euler",

@@ -390,7 +390,7 @@ second of video (768 × 512, int8 model) – a long lecture takes hours, so try 
 audilekt frees its VRAM before ComfyUI starts, and ComfyUI unloads its models afterwards.
 
 **Tips:** a frontal portrait (face and shoulders, even light, calm background); the workflow crops
-it to 480 × 832 in the center (`width`, `height` in the node "LongCat Avatar Video"). LongCat makes
+it to 576 × 832 in the center (`width`, `height` in the node "LongCat Avatar Video"). LongCat makes
 25 frames per second: with `FPS=25` they are taken over 1:1, at 30 fps every fifth frame is shown
 twice. Choose the frame rate before the first run: the pieces end on whole frames, so another frame
 rate means new pieces. The model card names no languages; check the lip sync of German speech on a
@@ -460,7 +460,7 @@ H3 animate a shorter piece with silence after its speech up to 5.2 s; the clip i
 
 **Tips:**
 
-- The workflow crops the photo to 480 × 864 in the center. For more detail set `width` and `height`
+- The workflow crops the photo to 576 × 864 in the center. For more detail set `width` and `height`
   to the same larger values in the nodes "Photo cropped to the canvas", "H3 Audio Drive Auto" and
   "MiniMax H3 Image to Video" (multiples of 32, at most 768 × 1344) – that costs time and VRAM.
 - H3 makes 24 frames per second: `FPS=24` takes them over 1:1 (also in the web interface).

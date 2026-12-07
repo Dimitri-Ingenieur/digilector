@@ -42,7 +42,7 @@
     "inputs": {
       "image": ["5", 0],
       "upscale_method": "lanczos",
-      "width": 480,
+      "width": 576,
       "height": 864,
       "crop": "center"
     },
@@ -63,7 +63,7 @@
       "mode": "lock_source",
       "remix_strength": 0.35,
       "pad_mode": "silence",
-      "width": 480,
+      "width": 576,
       "height": 864,
       "max_window_seconds": 15.0,
       "window_overlap_seconds": 0.5,
@@ -77,7 +77,7 @@
       "clip": ["2", 0],
       "vae": ["3", 0],
       "prompt": "Realistic live-action video, static medium close-up shot. The person from the first frame faces the camera and gives a lively lecture: they speak naturally and with engagement, as if explaining something to interested listeners. Their lips move clearly in sync with the speech, their face is expressive and follows what they say, their eyebrows rise on important words, and while talking they nod slightly and move their head naturally, blink naturally and smile slightly now and then. At the end they are back in the pose of the first frame. The camera does not move, the lighting and the background stay unchanged. Audio: only the voice of this person, no music, no background noise.",
-      "width": 480,
+      "width": 576,
       "height": 864,
       "length": ["8", 2],
       "first_frame": ["6", 0],

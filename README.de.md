@@ -404,7 +404,7 @@ einen kurzen Foliensatz. audilekt gibt seinen VRAM frei, bevor ComfyUI anfängt,
 seine Modelle danach.
 
 **Tipps:** ein frontales Porträt (Gesicht und Schultern, gleichmäßiges Licht, ruhiger Hintergrund);
-der Workflow schneidet es mittig auf 480 × 832 zu (`width`, `height` im Node „LongCat Avatar Video“).
+der Workflow schneidet es mittig auf 576 × 832 zu (`width`, `height` im Node „LongCat Avatar Video“).
 LongCat erzeugt 25 Bilder pro Sekunde: Mit `FPS=25` werden sie 1:1 übernommen, bei 30 fps wird jedes
 fünfte Bild doppelt gezeigt. Die Bildrate vor dem ersten Lauf festlegen: Die Stücke enden auf ganzen
 Bildern, eine andere Bildrate ergibt also neue Stücke. Die Modellkarte nennt keine Sprachen; die
@@ -476,7 +476,7 @@ Vorlesung von 30 Minuten ergibt rund 130 Stücke – probiere zuerst einen kurze
 
 **Tipps:**
 
-- Der Workflow schneidet das Foto mittig auf 480 × 864 zu. Für mehr Details `width` und `height` in
+- Der Workflow schneidet das Foto mittig auf 576 × 864 zu. Für mehr Details `width` und `height` in
   den Nodes „Photo cropped to the canvas“, „H3 Audio Drive Auto“ und „MiniMax H3 Image to Video“ auf
   dieselben größeren Werte setzen (Vielfache von 32, höchstens 768 × 1344) – das kostet Zeit und VRAM.
 - H3 erzeugt 24 Bilder pro Sekunde: `FPS=24` übernimmt sie 1:1 (auch in der Weboberfläche).
