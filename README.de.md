@@ -277,6 +277,7 @@ Alle Optionen sind Umgebungsvariablen (vollständige Liste im Kopf von `digilect
 | `AVATAR_CHUNK` | `120`, H3: `14` | längstes Stück Sprache je ComfyUI-Auftrag in Sekunden; ein Stück pro Folie, längere Folien werden in einer Pause geteilt; bei H3 höchstens 15 |
 | `AVATAR_OFFSET` | `0` | den Avatar so viele Sekunden später als die Sprache zeigen (negativ: früher); ohne Angabe wie im Video, das der Workflow speichert (H3: sein `audio_offset_frames`) |
 | `AVATAR_FADE` | `0.4` | wo ein Stück endet und das nächste beginnt, blendet das eine in so vielen Sekunden in das andere über, in der Pause dort; `0`: harter Schnitt |
+| `AVATAR_RETRY` | `2` | ein Stück eines freigestellten Fotos, in dem das Modell den Schirm durch einen eigenen Hintergrund ersetzt hat, wird bis zu so oft mit einem anderen Seed neu animiert; die beste Fassung bleibt; `0`: nie |
 | `AVATAR_KEY` | `auto` | ein Foto mit transparentem Hintergrund wird vor einem Greenscreen animiert (blau, wenn die Person Grün zeigt), der wieder herausgerechnet wird – abseits der Person zeigt sich nichts vom Hintergrund: `auto`, `green`, `blue`, `off` (das Foto, wie es ist) |
 | `AVATAR_SEED` | – | jedes Stück wird mit einem eigenen Seed animiert, aus seiner Sprache und dem Foto; eine Zahl: eine neue Fassung jedes Stücks; `workflow`: der im Workflow gespeicherte Seed für alle Stücke |
 | `COMFY_RELEASE` | `1` | Modelle von ComfyUI danach entladen; `0` lässt sie geladen |
@@ -329,13 +330,16 @@ Kopf steht dann auf dem unteren Rand des Videos. Schneide die Person unten am Bi
 diese Kante die des Videos. `AVATAR_KEY=green` oder `blue` wählt die Farbe, `off` schickt das Foto,
 wie es ist. Ein JPG oder ein PNG ohne Transparenz behält wie bisher seinen Hintergrund als Rechteck.
 
-Was ein Modell in den Schirm malt – einen Fleck, einen Schatten, eine Lichtänderung, wie MiniMax H3 es
-ab und zu tut –, zeigt sich abseits der Person nicht: digilector nimmt, wo die Person ist, aus dem ersten
-Bild der Stücke, in dem das Modell vom Foto ausgeht, und nimmt hinzu, was später damit verbunden ist (der
-gedrehte Kopf, eine Hand); nur dort, mit einem Rand von etwa einem Zwanzigstel der Höhe, zeigt sich
-etwas vom Clip. Wie dunkel das Modell den Schirm stellenweise gemalt hat, lernt es aus dem Hintergrund
-selbst, sodass auch dunklere Stellen verschwinden. `key_matte.png` im Arbeitsordner zeigt, wo die Person
-sein kann.
+Was ein Modell in den Schirm malt – einen Fleck, einen Schatten, eine Lichtänderung –, zeigt sich
+abseits der Person nicht: digilector nimmt, wo die Person ist, aus dem ersten Bild der Stücke, in dem das
+Modell vom Foto ausgeht, und nimmt hinzu, was später damit verbunden ist, bis zu einem Zwölftel der Höhe
+entfernt (der gedrehte Kopf); nur dort, mit einem weichen Rand, zeigt sich etwas vom Clip. Wie dunkel das
+Modell den Schirm stellenweise gemalt hat, lernt es aus dem Hintergrund selbst, sodass auch dunklere
+Stellen verschwinden. `key_matte.png` im Arbeitsordner zeigt, wo die Person sein kann. Ab und zu ersetzt
+ein Modell den Schirm durch einen eigenen Hintergrund – MiniMax H3 malte einmal eine Folie mit Tabelle
+hinter die Person, als sein Prompt noch von einem Vortrag sprach: digilector bemerkt das am Stück (abseits
+der Person kaum noch Schirm) und animiert dieses Stück mit einem anderen Seed neu, bis zu `AVATAR_RETRY`
+Mal (Standard 2); die beste Fassung bleibt, `avatar.tsv` nennt ihren Seed.
 
 **Jedes Stück eine eigene Fassung:** Die Workflows haben einen festen Seed (42), damit finge jedes Stück
 mit demselben Rauschen und denselben Bewegungen an. digilector gibt jedem Stück einen eigenen Seed, aus
@@ -409,7 +413,8 @@ LongCat erzeugt 25 Bilder pro Sekunde: Mit `FPS=25` werden sie 1:1 übernommen, 
 fünfte Bild doppelt gezeigt. Die Bildrate vor dem ersten Lauf festlegen: Die Stücke enden auf ganzen
 Bildern, eine andere Bildrate ergibt also neue Stücke. Die Modellkarte nennt keine Sprachen; die
 Lippensynchronität deutscher Sprache zuerst an einem kurzen Foliensatz prüfen. Der Prompt im Node
-„Prompt“ beschreibt einen lebendigen Vortrag; das LongCat-Team empfiehlt längere, beschreibende Prompts
+„Prompt“ beschreibt lebendiges Sprechen in die Kamera und einen Hintergrund, der wie im ersten Bild
+bleibt; das LongCat-Team empfiehlt längere, beschreibende Prompts
 mit Wörtern wie *speaking* und *talking*, ergänze dort also die Person (auf Englisch: Alter, Haare,
 Kleidung). Gegen sich wiederholende Bewegungen empfiehlt es `ref_img_index` 30 in „LongCat Avatar Video“
 (Standard 10: das Gesicht bleibt näher am Foto).
@@ -487,8 +492,9 @@ Vorlesung von 30 Minuten ergibt rund 130 Stücke – probiere zuerst einen kurze
   die Stimme später), zeigt digilector den Avatar entsprechend früher. Liegen Lippen und Stimme im
   fertigen Video auseinander, `AVATAR_OFFSET` in Schritten von 0,05 s setzen (positiv: der Avatar
   später): Die Stücke kommen aus dem Cache.
-- Der Prompt in „MiniMax H3 Image to Video“ beschreibt einen lebendigen Vortrag in die Kamera; ändert H3
-  Person, Kleidung oder Stimmung, beschreibe sie dort (auf Englisch).
+- Der Prompt in „MiniMax H3 Image to Video“ beschreibt lebendiges Sprechen in die Kamera und einen
+  Hintergrund, der wie im ersten Bild bleibt (bei einem „Vortrag“ malte H3 eine Folie hinter die Person);
+  ändert H3 Person, Kleidung oder Stimmung, beschreibe sie dort (auf Englisch).
 
 ### Eigener Workflow
 
@@ -525,9 +531,10 @@ Einleitung) verschwindet nach seinem Ende.
   sich der Kopf am Ende eines LongCat-Stücks weit davon entfernt, zeigt die Überblendung kurz beide
   Haltungen.
 - Damit ein transparentes Foto wieder freigestellt werden kann, braucht der animierte Clip einen
-  einfarbigen Hintergrund. Was das Modell abseits der Person hineinmalt, bleibt weg; ein Schatten oder
-  Fleck direkt neben der Person kann sichtbar bleiben, und ändert das Modell den ganzen Hintergrund,
-  warnt digilector.
+  einfarbigen Hintergrund. Was das Modell abseits der Person hineinmalt, bleibt weg, ein Stück, in dem es
+  den Schirm ersetzt hat, wird neu animiert; ein Schatten oder Fleck direkt neben der Person kann sichtbar
+  bleiben, und ersetzt das Modell den Hintergrund in jeder Fassung, zeigt er sich nahe der Person und
+  digilector warnt.
 
 ## Fehlersuche
 

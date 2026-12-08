@@ -266,6 +266,7 @@ All options are environment variables (full list in the header of `digilector.py
 | `AVATAR_CHUNK` | `120`, H3: `14` | longest piece of speech per ComfyUI job in seconds; one piece per slide, longer slides are cut in a pause; at most 15 with H3 |
 | `AVATAR_OFFSET` | `0` | show the avatar this many seconds later than the speech (negative: earlier); default: as in the video the workflow saves (H3: its `audio_offset_frames`) |
 | `AVATAR_FADE` | `0.4` | where one piece ends and the next begins, the one fades into the other within this many seconds, in the pause there; `0`: hard cut |
+| `AVATAR_RETRY` | `2` | a piece of a cut-out photo whose screen the model replaced with a background of its own is animated again with another seed, up to this many times; the best take stays; `0`: never |
 | `AVATAR_KEY` | `auto` | a photo with a transparent background is animated in front of a green screen (blue if the person shows green) that is keyed out again – away from the person nothing of the background shows: `auto`, `green`, `blue`, `off` (the photo as it is) |
 | `AVATAR_SEED` | – | every piece is animated with a seed of its own, from its speech and the photo; a number: another take of every piece; `workflow`: the seed saved in the workflow for all pieces |
 | `COMFY_RELEASE` | `1` | unload ComfyUI's models afterwards; `0` keeps them loaded |
@@ -317,12 +318,16 @@ that the cut edge is the one of the video. `AVATAR_KEY=green` or `blue` chooses 
 sends the photo as it is. A JPG, or a PNG without transparency, keeps its background: a rectangle in
 the corner, as before.
 
-What a model draws into the screen – a spot, a shadow, a change of light, as MiniMax H3 does now and
-then – does not show away from the person: digilector takes where the person is from the first frame
-of the pieces, where the model starts from the photo, and adds what is joined to it later on (the head
-turned, a hand); only around that, with a margin of about a twentieth of the height, anything of the
-clip shows. How dark the model drew the screen in places it learns from the background itself, so
-that darker parts of it go as well. `key_matte.png` in the work folder shows where the person can be.
+What a model draws into the screen – a spot, a shadow, a change of light – does not show away from
+the person: digilector takes where the person is from the first frame of the pieces, where the model
+starts from the photo, and adds what is joined to it later on, up to a twelfth of the height away (the
+head turned); only there, with a soft margin, anything of the clip shows. How dark the model drew the
+screen in places it learns from the background itself, so that darker parts of it go as well.
+`key_matte.png` in the work folder shows where the person can be. Now and then a model replaces the
+screen with a background of its own – MiniMax H3 drew a slide with a table behind the person once,
+when its prompt still spoke of a lecture: digilector notices it in the piece (hardly any screen left
+away from the person) and animates that piece again with another seed, up to `AVATAR_RETRY` times
+(default 2); the best take stays and `avatar.tsv` lists its seed.
 
 **Every piece a take of its own:** the workflows come with a fixed seed (42), so every piece would start
 from the same noise and with the same movements. digilector gives every piece a seed of its own, derived
@@ -392,7 +397,8 @@ node "LongCat Avatar Video"; 800 × 1152, its 720p size, is sharper but slower).
 25 frames per second: with `FPS=25` they are taken over 1:1, at 30 fps every fifth frame is shown
 twice. Choose the frame rate before the first run: the pieces end on whole frames, so another frame
 rate means new pieces. The model card names no languages; check the lip sync of German speech on a
-short deck first. The prompt in the node "Prompt" describes a lively lecture; the LongCat team
+short deck first. The prompt in the node "Prompt" describes lively speaking to the camera and a
+background that stays as in the first frame; the LongCat team
 recommends longer, descriptive prompts with words like *speaking* and *talking*, so add the person there
 (in English: age, hair, clothes). Against movements that repeat it recommends `ref_img_index` 30 in
 "LongCat Avatar Video" (default 10: the face stays closer to the photo).
@@ -469,7 +475,8 @@ H3 animate a shorter piece with silence after its speech up to 5.2 s; the clip i
   voice later), digilector shows the avatar that much earlier. If lips and voice are apart in the
   finished video, set `AVATAR_OFFSET` in steps of 0.05 s (positive: the avatar later): the pieces
   come from the cache.
-- The prompt in "MiniMax H3 Image to Video" describes a lively lecture to the camera; describe the
+- The prompt in "MiniMax H3 Image to Video" describes lively speaking to the camera and a background
+  that stays as in the first frame (a "lecture" made H3 draw a slide behind the person); describe the
   person, the clothes or the mood there (in English) if H3 changes them.
 
 ### Your own workflow
@@ -506,8 +513,9 @@ disappears when it ends.
   pieces into each other there, and with MiniMax H3 every piece ends in the pose of the photo; a head
   that has moved far from the photo by the end of a LongCat piece shows both poses during the fade.
 - Keying a transparent photo out again needs a background of one color in the animated clip. What
-  the model draws away from the person is left out; a shadow or a spot right beside the person can
-  stay visible, and if the model changes the whole background, digilector warns.
+  the model draws away from the person is left out, a piece in which it replaced the screen is
+  animated again; a shadow or a spot right beside the person can stay visible, and if the model
+  changes the background in every take, it shows close to the person and digilector warns.
 
 ## Troubleshooting
 

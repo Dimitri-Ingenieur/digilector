@@ -22,7 +22,9 @@ node (25 without one), saved as output/<filename_prefix>_00001_.mp4 like Save Vi
 FAKE_COMFY_DELAY: seconds per prompt (0), FAKE_COMFY_FAIL=oom: every prompt fails with CUDA out of
 memory, FAKE_COMFY_FADE=1: every video fades in from black during its first second, FAKE_COMFY_SPOTS=1:
 from 0.3 s on two spots in the background as a model may draw them, in the top corners of the video (36 x 44):
-a dark gray one on the left, a dark green one on the right.
+a dark gray one on the left, a dark green one on the right; FAKE_COMFY_BACKDROP=1: for a prompt with an odd
+seed or noise_seed, from 0.3 s on a background of its own instead of the green of the photo (light blue-gray,
+like a slide).
 Every request is appended to --log as a JSON line (server, method, path, payload; for /prompt the classes
 of the workflow, its image and audio, its texts and its seeds: the inputs text and prompt, seed and
 noise_seed by node); every prompt run as method EXEC with image, audio, seconds, color, fps, output,
@@ -52,6 +54,7 @@ MISSING = {c for c in os.environ.get('FAKE_COMFY_MISSING', '').split(',') if c}
 SIZE = os.environ.get('FAKE_COMFY_SIZE') or '240x320'
 FADE = os.environ.get('FAKE_COMFY_FADE') == '1'
 SPOTS = os.environ.get('FAKE_COMFY_SPOTS') == '1'
+BACKDROP = os.environ.get('FAKE_COMFY_BACKDROP') == '1'
 lock = threading.Condition()
 logf = root = None
 pending, history, running = [], {}, {}       # running: id -> {'prompt', 'stop': Event}
@@ -144,10 +147,15 @@ def execute(pid, prompt, stop):
     name = f'{base}_{k:05d}_.mp4'
     w, h = SIZE.split('x')
     fps = float((first('CreateVideo') or {'inputs': {}})['inputs'].get('fps') or 25)
+    odd = any(isinstance(v, int) and v % 2 for n in prompt.values() for x, v in n['inputs'].items()
+              if x in ('seed', 'noise_seed'))
     graph = (f'[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,'
              f'drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=0x{color}:t=fill,format=yuv420p'
              + (",drawbox=x=0:y=0:w=36:h=44:color=0x404040:t=fill:enable='gte(t,0.3)',"
                 "drawbox=x=iw-36:y=0:w=36:h=44:color=0x307A30:t=fill:enable='gte(t,0.3)'" if SPOTS else '')
+             + (f'[c];[c]split[a][b];[b]format=rgba,colorkey=0x00FF00:0.4:0[k];color=c=0xD8E2EA:s={w}x{h}:r={fps:g}[bg];'
+                "[bg][k]overlay=shortest=1[own];[a][own]overlay=enable='gte(t,0.3)',format=yuv420p"
+                if BACKDROP and odd else '')
              + (',fade=t=in:st=0:d=1' if FADE else '') + '[v]')
     p = subprocess.run(['ffmpeg', '-y', '-v', 'error', '-loop', '1', '-framerate', f'{fps:g}', '-i', str(img),
                         '-i', str(aud), '-filter_complex', graph, '-map', '[v]', '-map', '1:a',

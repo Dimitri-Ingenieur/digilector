@@ -17,7 +17,7 @@
   "3": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "A person is speaking to the camera and gives a lively lecture: they talk naturally and with engagement, as if explaining something to interested listeners. Their lips move clearly in sync with the speech, their face is expressive and follows what they say, their eyebrows rise on important words, and while talking they nod slightly and move their head naturally, blink naturally and smile slightly now and then. Static camera, the background stays still.",
+      "text": "A person is speaking to the camera in a lively way: they talk naturally and with engagement, as if explaining something to a person opposite them. Their lips move clearly in sync with the speech, their face is expressive and follows what they say, their eyebrows rise on important words, and while talking they nod slightly and move their head naturally, blink naturally and smile slightly now and then. Static camera. The background stays exactly as it is in the first frame: nothing new appears in it, nothing in it moves or changes.",
       "clip": ["2", 0]
     },
     "_meta": {"title": "Prompt"}

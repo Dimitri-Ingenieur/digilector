@@ -62,6 +62,8 @@ Environment variables (default in brackets):
       (audio_offset_frames of H3 Audio Drive)
     AVATAR_FADE (0.4): where one piece ends and the next begins, the one fades into the other within
       this many seconds, in the pause around the cut (0: hard cut)
+    AVATAR_RETRY (2): a piece of a cut-out photo whose screen the model replaced (a background of its own)
+      is animated again with another seed, up to this many times; the best take stays
     AVATAR_SEED: every piece is animated with a seed of its own, from its speech and the photo (the same
       piece the same seed, so it stays cached; the inputs seed and noise_seed of the workflow); a number:
       another take of every piece; workflow: the seed saved in the workflow for all pieces
@@ -2172,35 +2174,93 @@ def clip_size(f):
         die(f'no video in {f}')
 
 
+def video_seconds(f):
+    """How long the video f is (s), 0.0 if ffprobe cannot tell."""
+    dur = run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f]).strip()
+    return float(dur) if re.fullmatch(r'[\d.]+', dur) else 0.0
+
+
+def video_frame(f, at, w, h):
+    """The frame of the video f at second `at`, scaled to w x h -> PIL RGB image, None if there is none."""
+    from PIL import Image
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{at:.3f}', '-i', str(f), '-frames:v', '1',
+                          '-vf', f'scale={w}:{h}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                         capture_output=True).stdout
+    return Image.frombytes('RGB', (w, h), raw) if len(raw) == w * h * 3 else None
+
+
+def screen_dom(im, c):
+    """How strongly channel c, the screen's, dominates in every pixel of the image im -> 'L' (0 where it does not)."""
+    from PIL import ImageChops
+    ch = im.split()
+    return ImageChops.subtract(ch[c], ImageChops.lighter(*(ch[i] for i in range(3) if i != c)))
+
+
+def screen_level(doms, dn):
+    """The screen's dominance as the model drew it: the median of the pixels with 45 % of the nominal one (dn) or
+    more in the dominance images doms; dn if there are none."""
+    hist = [sum(x) for x in zip(*(d.histogram() for d in doms))] if doms else []
+    lit, acc = hist[round(0.45 * dn):], 0
+    for v, k in enumerate(lit):
+        acc += k
+        if acc >= sum(lit) / 2 > 0:
+            return v + round(0.45 * dn)
+    return dn
+
+
+def widen(mask, r):
+    """The white of a mask ('L') widened by about r px."""
+    from PIL import ImageFilter
+    return mask.filter(ImageFilter.GaussianBlur(r / 2)).point(lambda v: 255 if v > 6 else 0)
+
+
+def screen_left(f, screen):
+    """How much of the screen an animated piece f keeps away from the person - the person as its first frame shows
+    it, where the model starts from the photo, widened by a twelfth of the height: of the rest, the share that still
+    is the screen at a quarter, half and three quarters of the piece, the least of them; 1.0 if it cannot tell."""
+    from PIL import ImageChops
+    c = 1 if screen == 'green' else 2
+    dn, (w, h) = dominance(SCREENS[screen], c), clip_size(f)
+    first = video_frame(f, 0, w, h)
+    if first is None:
+        return 1.0
+    d0 = screen_dom(first, c)
+    level = screen_level([d0], dn)
+    away = widen(d0.point(lambda v: 255 if v < 0.25 * level else 0), h / 12).point(lambda v: 255 - v)
+    n, left, dur = away.histogram()[255], 1.0, video_seconds(f)
+    if n < 0.02 * w * h:
+        return 1.0
+    for u in (0.25, 0.5, 0.75):
+        im = video_frame(f, dur * u, w, h)
+        if im is not None:
+            kept = screen_dom(im, c).point(lambda v: 255 if v >= 0.45 * level else 0)
+            left = min(left, ImageChops.multiply(kept, away).histogram()[255] / n)
+    return left
+
+
 def avatar_keyer(pieces, screen, work):
     """Key the screen out of the avatar. Up to twelve pieces show where the person is: in the first frame of each,
     where the model starts from the photo, what is clearly not the screen, and what is joined to that in the frames
-    at a quarter, half and three quarters of it (the head turned, a hand); around it a margin of about a twentieth of
-    the height, soft at its edge: WORK/key_matte.png. Outside of it nothing of the avatar shows, whatever the model
-    drew into the background there (a spot, a shadow, a light) - unless it is joined to the person. The background
-    outside of it gives the screen as the model drew it: its color (the median) and how far its darker parts go;
-    two 3D LUTs for ffmpeg: WORK/key_alpha.cube, the alpha from how strongly the screen's channel dominates a color
-    (fully transparent from where nearly all of that background is, 50 to 70 % of the screen's dominance; opaque
-    below 12 %), and WORK/key_color.cube, the colors without the screen's share at the soft edges (unmixed) and
-    without the screen's color spilled on the person -> {'alpha', 'color', 'matte'}, file names in WORK."""
+    at a quarter, half and three quarters of it, up to a twelfth of the height away (the head turned); around it a
+    margin of about a twentieth of the height, soft at its edge: WORK/key_matte.png. Outside of it nothing of the
+    avatar shows, whatever the model drew into the background there (a spot, a shadow, a light, a whole other
+    background). The background outside of it gives the screen as the model drew it: its color (the median) and how
+    far its darker parts go; two 3D LUTs for ffmpeg: WORK/key_alpha.cube, the alpha from how strongly the screen's
+    channel dominates a color (fully transparent from where nearly all of that background is, 50 to 70 % of the
+    screen's dominance; opaque below 12 %), and WORK/key_color.cube, the colors without the screen's share at the
+    soft edges (unmixed) and without the screen's color spilled on the person -> {'alpha', 'color', 'matte'}, file
+    names in WORK."""
     from PIL import Image, ImageChops, ImageDraw, ImageFilter
     c, nominal = (1 if screen == 'green' else 2), SCREENS[screen]
-    w, h = clip_size(pieces[0]['file'])
+    dn, (w, h) = dominance(nominal, c), clip_size(pieces[0]['file'])
     frames, first = [], []
     for p in pieces[::max(1, -(-len(pieces) // 12))][:12]:
-        dur = run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', p['file']]).strip()
+        dur = video_seconds(p['file'])
         for u in (0, 0.25, 0.5, 0.75):
-            at = float(dur) * u if re.fullmatch(r'[\d.]+', dur) else 0.0
-            raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{at:.3f}', '-i', str(p['file']), '-frames:v', '1',
-                                  '-vf', f'scale={w}:{h}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
-                                 capture_output=True).stdout
-            if len(raw) == w * h * 3:
-                frames.append(Image.frombytes('RGB', (w, h), raw))
+            im = video_frame(p['file'], dur * u, w, h)
+            if im is not None:
+                frames.append(im)
                 first.append(not u)
-
-    def dom(im):                             # dominance of the screen's channel per pixel, 0 where it does not
-        ch = im.split()
-        return ImageChops.subtract(ch[c], ImageChops.lighter(*(ch[i] for i in range(3) if i != c)))
 
     def share(hist, q):                      # the value below which the share q of a histogram lies
         n, acc = sum(hist), 0
@@ -2209,10 +2269,8 @@ def avatar_keyer(pieces, screen, work):
             if acc >= q * n:
                 return v
         return len(hist) - 1
-    doms, dn = [dom(f) for f in frames], dominance(nominal, c)
-    hist = [sum(x) for x in zip(*(d.histogram() for d in doms))] if doms else [0] * 256
-    lit = hist[round(0.45 * dn):]            # how the screen came out: its dominance, the median of the greenish
-    level = share(lit, 0.5) + round(0.45 * dn) if sum(lit) else dn
+    doms = [screen_dom(f, c) for f in frames]
+    level = screen_level(doms, dn)
     region, core = Image.new('L', (w, h)), Image.new('L', (w, h))
     for d, f0 in zip(doms, first):           # clearly not the screen: in any frame, in a first frame
         m = d.point(lambda v: 255 if v < 0.25 * level else 0)
@@ -2220,7 +2278,8 @@ def avatar_keyer(pieces, screen, work):
         core = ImageChops.lighter(core, m) if f0 else core
     if not core.getbbox():                   # no first frame to go by: the person may be anywhere
         region = Image.new('L', (w, h), 255)
-    else:                                    # the person: as it starts, and what is joined to it in any frame
+    else:                                    # the person: as it starts, and what is joined to it near it in any frame
+        region = ImageChops.multiply(region, widen(core, h / 12))
         px = region.load()
         for i, v in enumerate(core.getdata()):
             if v and px[i % w, i // w] == 255:
@@ -2325,6 +2384,15 @@ def avatar_pieces(items, narration, prof):
     return out
 
 
+def avatar_retries():
+    """AVATAR_RETRY -> how often a piece of a cut-out photo whose screen the model replaced (a background of its own,
+    a slide, a room) is animated again with another seed (2; 0: never)."""
+    v = (E('AVATAR_RETRY') or '2').strip()
+    if not re.fullmatch(r'\d', v):
+        die(f"AVATAR_RETRY must be a number from 0 to 9, not {E('AVATAR_RETRY')!r}")
+    return int(v)
+
+
 def avatar_seed():
     """AVATAR_SEED -> None: every piece the seed saved in the workflow (workflow); else what the seeds of the
     pieces come from besides the pieces themselves: '' (default) or a number, another one for another take."""
@@ -2353,12 +2421,23 @@ def make_avatar(look, items, narration, work, wfl):
         if p['file']:
             os.utime(p['file'])      # in use: the housekeeping of the web UI keeps it
     own = next((wf[n]['inputs'][k] for n, k in wfl['seeds']), '')        # AVATAR_SEED=workflow
-    (work / 'avatar.tsv').write_text('piece\tslide\tt_start\tt_end\tkey\tseed\n' + ''.join(
-        f"{i}\t{p['slide']}\t{p['frame'] / FPS:.2f}\t{(p['frame'] + p['n']) / FPS:.2f}\t{p['key']}\t"
-        f"{own if p['seed'] is None else p['seed']}\n" for i, p in enumerate(pieces, 1)), encoding='utf-8')
+
+    def seed(p):                             # the seed the piece was animated with: another one for another take
+        f = d / (p['key'] + '.seed')
+        if f.is_file():
+            os.utime(f)
+            return f.read_text().strip()
+        return own if p['seed'] is None else p['seed']
+
+    def listed():
+        (work / 'avatar.tsv').write_text('piece\tslide\tt_start\tt_end\tkey\tseed\n' + ''.join(
+            f"{i}\t{p['slide']}\t{p['frame'] / FPS:.2f}\t{(p['frame'] + p['n']) / FPS:.2f}\t{p['key']}\t{seed(p)}\n"
+            for i, p in enumerate(pieces, 1)), encoding='utf-8')
+    listed()
     todo = [p for p in pieces if p['file'] is None]
     if not todo:
         return pieces
+    tries = avatar_retries() if look['screen'] and base is not None else 0
     log(f'   {len(todo)} avatar pieces to animate ({len(pieces) - len(todo)} cached), '
         f"{sum(p['n'] for p in todo) / FPS / 60:.1f} min of speech")
     if E('TTS', 'speech') == 'speech' and not RELEASED:     # e.g. all sentences cached, or TTS_RELEASE=0
@@ -2376,13 +2455,37 @@ def make_avatar(look, items, narration, work, wfl):
                 job[aud]['inputs']['audio'] = comfy_upload(p['key'] + '.wav', wav_bytes(p['pcm']))
                 for n, k in wfl['seeds'] if p['seed'] is not None else ():
                     job[n]['inputs'][k] = p['seed']
-                f = comfy_output(comfy_run(job, f"slide {p['slide']} at {clock(p['frame'] / FPS)}"), wf)
+                what = f"slide {p['slide']} at {clock(p['frame'] / FPS)}"
+                f = comfy_output(comfy_run(job, what), wf)
                 p['file'] = d / (p['key'] + Path(f['filename']).suffix.lower())
                 comfy_download(f, p['file'])
+                (d / (p['key'] + '.seed')).unlink(missing_ok=True)
+                kept, t = screen_left(p['file'], look['screen']) if tries else 1.0, 0
+                while kept < 0.5 and t < tries:      # the model replaced the screen: another take, the best one stays
+                    t += 1
+                    other = (p['seed'] + t * 7_919_993) % 2_000_000_000
+                    log(f"   {what}: the model replaced the {look['screen']} screen ({kept:.0%} of it left), "
+                        f'animating it again with another seed ({t} of {tries})')
+                    for n, k in wfl['seeds']:
+                        job[n]['inputs'][k] = other
+                    f = comfy_output(comfy_run(job, f'{what}, again'), wf)
+                    again = d / f"{p['key']}.again{Path(f['filename']).suffix.lower()}"
+                    comfy_download(f, again)
+                    left = screen_left(again, look['screen'])
+                    if left > kept:
+                        write_atomic(d / (p['key'] + '.seed'), str(other))
+                        p['file'].unlink(missing_ok=True)
+                        p['file'], kept = again.replace(d / (p['key'] + Path(f['filename']).suffix.lower())), left
+                    else:
+                        again.unlink(missing_ok=True)
+                if kept < 0.5:
+                    log(f"   WARNING: {what}: the model replaced the {look['screen']} screen in every take ({kept:.0%} "
+                        'of it left): close to the person it may show; another AVATAR_SEED gives other takes')
                 tick()
         finally:                     # after a failure as well: the next run needs the VRAM for audilekt
             if E('COMFY_RELEASE', '1') == '1':
                 comfy_free()
+    listed()
     return pieces
 
 
@@ -2519,6 +2622,7 @@ def run_deck():
         seconds('AVATAR_CHUNK', 0)
         seconds('AVATAR_FADE', 0)
         avatar_seed()
+        avatar_retries()
         look = avatar_photo(Path(E('AVATAR')).expanduser().resolve())
         log(f"   avatar: {workflow_path().name}" + (f" ({prof['name']})" if prof['name'] else ''))
         if look['screen']:

@@ -5,8 +5,8 @@
 # releases, the position of every piece in the video, the cache, a clip shorter than its speech, the
 # checks of the workflow, ComfyUI errors, a cancel, the MiniMax H3 workflow, AVATAR_OFFSET, the pieces
 # fading into each other (AVATAR_FADE), a photo with a transparent background keyed out (AVATAR_KEY), also
-# where the model draws spots into the background, the prompts as the workflows have them and a seed of its
-# own for every piece (AVATAR_SEED).
+# where the model draws spots into the background, pieces animated again where it replaced the screen
+# (AVATAR_RETRY), the prompts as the workflows have them and a seed of its own for every piece (AVATAR_SEED).
 #   tests/avatar_test.sh [output_dir]
 # Ports: SPEECH_PORT (18290), COMFY_PORT (18288), COMFY_PORT2 (18289, started by digilector itself),
 # FREE_PORT (18299, must stay unused).
@@ -558,6 +558,26 @@ expect "16 digilector run, the model draws spots into the background" 0 "$RC"
 expect "16 the spots away from the person do not show, the face and the bottom edge do" True \
   "$(keyed 190,140,110 green fake_comfy2)"
 hasnt "16 no warning about the spots" "WARNING" run30b.log
+dl run30c AVATAR=cutout.png AVATAR_SEED=11 "$(comfy_server FAKE_COMFY_BACKDROP=1)" COMFY_URL="http://127.0.0.1:$CP2"
+expect "16 digilector run, the model replaces the screen in some pieces" 0 "$RC"
+has "16 noted in the log" "the model replaced the green screen (0% of it left), animating it again with another seed (1 of 2)" \
+  run30c.log
+expect "16 exactly those pieces animated again, with another seed, that one in avatar.tsv" True \
+  "$(q '(lambda odd: len(odd) > 0 and len(prompts) == len(rows) + len(odd) and all(int(r[5]) % 2 == 0 for r in rows)
+        and {int(r[5]) for r in rows} == {x["payload"]["seeds"]["9"] for x in prompts} - {o["payload"]["seeds"]["9"]
+        for o in odd})([x for x in prompts if x["payload"]["seeds"]["9"] % 2])')"
+expect "16 the takes with the screen in the video: keyed out, the face and the bottom edge" True \
+  "$(keyed 190,140,110 green fake_comfy2)"
+hasnt "16 no warning" "WARNING" run30c.log
+dl run30d AVATAR=cutout.png AVATAR_SEED=13 AVATAR_RETRY=0 "$(comfy_server FAKE_COMFY_BACKDROP=1)" \
+  COMFY_URL="http://127.0.0.1:$CP2"
+expect "16 AVATAR_RETRY=0: every piece once" "0 True" \
+  "$RC $(q 'len(prompts) == len(rows) > 1 and any(x["payload"]["seeds"]["9"] % 2 for x in prompts)')"
+hasnt "16 AVATAR_RETRY=0: nothing animated again" "animating it again" run30d.log
+dl run30e AVATAR=cutout.png AVATAR_RETRY=often
+expect "16 AVATAR_RETRY not a number: before the first stage" "1 True" \
+  "$((RC != 0)) $(grep -qF "AVATAR_RETRY must be a number from 0 to 9, not 'often'" run30e.log \
+  && ! grep -q 'reading PPTX' run30e.log && echo True)"
 dl run31 AVATAR=cutout.png COMFY_URL="http://127.0.0.1:$NP"
 expect "16 from the cache: no request, keyed out again" "0 True" "$(q 'len(c)') $(keyed 190,140,110 green)"
 dl run32 AVATAR=cutout_green.png
