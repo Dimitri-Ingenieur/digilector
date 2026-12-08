@@ -29,16 +29,18 @@ your own machine and only talks to services on localhost or your LAN.
 - **Knows what you are talking about:** a local LLM (any OpenAI-compatible server such as vLLM or
   llama.cpp's `llama-server`) maps every sentence to a slide element, optionally looking at the
   slide image. Without an LLM, keyword matching takes over.
-- **Precise geometry:** single bullets (also when they wrap), table rows, pictures, charts and
-  shapes inside (scaled) groups – taken from the rendered page, not guessed.
+- **Precise geometry:** single bullets (also when they wrap), table rows, pictures, charts, equations
+  and shapes inside (scaled) groups – taken from the rendered page, not guessed.
 - **Highlight styles:** box, spotlight, moving laser dot, box + dot, or spotlight + dot. The laser dot
   draws one calm path through the whole video: when the narration names a component, it moves there and
   circles it once – in a schema or chart the labeled part the sentence names (a shape of a group, or text
-  of a vector graphic or chart such as a legend entry) – and otherwise it stands still, across slide
-  changes too. Every loop is drawn by hand: a little tilted, wider or narrower, ending a little short of
-  its start or past it – never twice the same. No tremor, no jumps, no resting corner; it appears with its
-  first loop. What it circled and when: `dot.tsv` in the work folder. A [photo avatar](#avatar-optional)
-  glances briefly at the slide where a component is named.
+  of a vector graphic or chart such as a legend entry), a formula, picture or chart as a whole. An entry
+  of a list – or a table row, a title, a paragraph – it circles at its start, a long one about its first
+  quarter (in whole words), a short one whole, and then rests on its left, beside the text. Otherwise it
+  stands still, across slide changes too. Every loop is drawn by hand: a little tilted, wider or narrower,
+  ending a little short of its start or past it – never twice the same. No tremor, no jumps, no resting
+  corner; it appears with its first loop. What it circled, how and when: `dot.tsv` in the work folder. A
+  [photo avatar](#avatar-optional) glances briefly at the slide where a component is named.
 - **Manual control:** markers in the speaker text override the automatic matching.
 - **Exact sync:** sentence-level TTS, frame-accurate audio/video, subtitles (SRT + MP4 track),
   loudness normalization.
@@ -82,8 +84,8 @@ by watching and listening.
 
 ## How it works
 
-1. Read the PPTX (python-pptx): shapes, groups, tables, pictures, notes.
-2. Render PDF → PNG (LibreOffice, Poppler) and take line-level text boxes from the PDF.
+1. Read the PPTX (python-pptx): shapes, groups, tables, pictures, equations, notes.
+2. Render PDF → PNG (LibreOffice, Poppler) and take the boxes of text lines and words from the PDF.
 3. Split the notes into sentences and match each sentence to an element (LLM, keywords or markers).
 4. Synthesize every sentence (audilekt), assemble per-slide audio with pauses → exact timings.
 5. Optionally animate the portrait photo with the narration in ComfyUI, one piece per slide.

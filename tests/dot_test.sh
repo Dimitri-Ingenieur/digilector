@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Test of the laser dot (STYLE=dot) without GPU or servers (dummy speech, keyword matching): a small deck
-# with a schema of labeled boxes, a slide that names nothing, a list and a chart whose legend the narration
-# names (text of a vector graphic, as the PDF has it). The dot is followed frame by frame
-# in the sendcmd files of the slide clips and checked in the finished video: one calm path over the whole
-# video - it appears with its first loop, circles each component once as it is named (in a schema the
-# labeled box the sentence names), every loop by hand and a little different, stands still in between (no
-# tremor, no corner), keeps its place across slide changes, never jumps and never kinks. Then the planning
-# on its own: moves that do not fit.
+# with a schema of labeled boxes, a slide that names nothing, a list of short entries, a chart whose legend
+# the narration names (text of a vector graphic, as the PDF has it), and a list of long entries with a formula
+# as text and an equation of PowerPoint. The dot is followed frame by frame in the sendcmd files of the slide
+# clips and checked in the finished video: one calm path over the whole video - it appears with its first
+# loop, circles each component once as it is named (in a schema the labeled box the sentence names, a formula
+# whole), an entry of a list only at its start - a long one about its first quarter - and rests on its left;
+# every loop by hand and a little different, it stands still in between (no tremor, no corner), keeps its
+# place across slide changes, never jumps and never kinks. Then the planning on its own: moves that do not
+# fit; and what of a text it circles.
 #   tests/dot_test.sh [output_dir]
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,9 +28,12 @@ fail()   { echo "FAIL  $1"; FAILED=$((FAILED + 1)); }
 expect() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: expected '$2', got '$3'"; fi; }
 
 python3 - <<'EOF' || exit 1
+import subprocess
+from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
+from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.util import Inches
 
@@ -69,6 +74,43 @@ gf.chart.legend.position, gf.chart.legend.include_in_layout = XL_LEGEND_POSITION
 s.notes_slide.notes_text_frame.text = (
     'Das Diagramm zeigt die Preise der letzten Jahre. Der Kupfer ist deutlich teurer. '
     'Aluminium bleibt dagegen günstig.')
+s = prs.slides.add_slide(prs.slide_layouts[1])
+s.shapes.title.text = 'Kühlung'
+body = s.placeholders[1]
+body.text_frame.text = 'Die Pumpe fördert das Kühlwasser aus dem Vorratstank bis zum Wärmetauscher der Anlage'
+for t in ('Das Ventil regelt den Durchfluss abhängig von der Temperatur', 'Leistung: P = U · I'):
+    body.text_frame.add_paragraph().text = t
+# an equation of PowerPoint (Insert > Equation) as PowerPoint saves it: the text box with the equation in
+# mc:Choice, a picture of it in mc:Fallback for programs without equations (LibreOffice shows that one)
+img = Image.new('RGB', (300, 96), 'white')
+ImageDraw.Draw(img).text((20, 14), 'F = m · a', fill='black', font=ImageFont.truetype(
+    subprocess.run(['fc-match', '-f', '%{file}', 'DejaVu Serif:italic'], capture_output=True, text=True).stdout, 56))
+img.save('eq.png')
+x, y, cx, cy = Inches(9.8), Inches(5.6), Inches(3), Inches(0.96)
+pic = s.shapes.add_picture('eq.png', x, y, cx, cy)
+rid = pic._element.xpath('.//a:blip/@r:embed')[0]
+pic._element.getparent().remove(pic._element)
+run = ''.join(f'<m:r><a:rPr lang="de-DE" sz="3200" i="1"><a:latin typeface="Cambria Math"/></a:rPr><m:t>{t}</m:t>'
+              '</m:r>' for t in ('𝐹', '=', '𝑚', '⋅', '𝑎'))
+box = (f'<p:nvSpPr><p:cNvPr id="40" name="TextBox 39"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>'
+       f'<a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>')
+s.shapes._spTree.append(parse_xml(
+    '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+    '<mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">'
+    f'<p:sp>{box}<a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="none"/><a:lstStyle/><a:p><a14:m><m:oMathPara>'
+    f'<m:oMath>{run}</m:oMath></m:oMathPara></a14:m><a:endParaRPr lang="de-DE" sz="3200"/></a:p></p:txBody></p:sp>'
+    f'</mc:Choice><mc:Fallback><p:sp>{box}<a:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/>'
+    '</a:stretch></a:blipFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="de-DE"><a:noFill/>'
+    '</a:rPr><a:t> </a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback></mc:AlternateContent>'))
+s.notes_slide.notes_text_frame.text = (
+    'Die Pumpe fördert das Kühlwasser zum Wärmetauscher, und das braucht seine Zeit. '
+    'Das Ventil regelt den Durchfluss nach der Temperatur, auch das geht nicht schnell. '
+    'Die Leistung folgt aus Spannung und Strom, wie die Formel zeigt. '
+    '[[F = m · a]] Und die Kraft ergibt sich aus der Masse und der Beschleunigung des Körpers.')
 prs.save('dot.pptx')
 EOF
 
@@ -79,7 +121,7 @@ EOF
 # within a move of dot.tsv; turn(f): how many degrees the way of the dot turns at frame f - 1; red(t, x, y):
 # how red the video is at x, y at frame t (0..255).
 cat > q.py <<'EOF'
-import itertools, math, re, subprocess, sys
+import itertools, json, math, re, subprocess, sys
 from pathlib import Path
 FPS, DOT = 25, 44
 work = Path('dot_digilector')
@@ -109,6 +151,7 @@ for r in rows:
     r['box'] = [float(v) for v in r['box'].split(',')]
     r['slide'] = int(r['slide'])
 loops = [r for r in rows if r['done'] == 'loop']
+els = {e['text'][:60]: e for s in json.loads((work / 'elements.json').read_text()) for e in s['elements']}
 
 
 def dist(a, b):
@@ -176,6 +219,18 @@ def on_segment(q, a, b, tol=3):
     return dist(q, (a[0] + u * vx, a[1] + u * vy)) <= tol
 
 
+def rest(r):
+    """Where the dot stands after the loop of row r."""
+    return fr[min(len(fr) - 1, math.ceil(r['t_still'] * FPS + 1e-6))]['p']
+
+
+def ink(s, x, y0, y1):
+    """How dark slide s is at its darkest from x, y0 to x, y1 (0..255; the slide fills the video)."""
+    from PIL import Image
+    im = Image.open(sorted(work.glob('png_*/p-*.png'), key=lambda p: int(p.stem.split('-')[-1]))[s - 1]).convert('L')
+    return 255 - min(im.getpixel((round(x), y)) for y in range(round(y0), round(y1)))
+
+
 def red(f, x, y):
     from PIL import Image
     png = f'frame{f}.png'
@@ -205,7 +260,19 @@ expect "1 the list in the order it is named" "['Druck messen', 'Temperatur regel
   "$(q "[r['text'] for r in rows if r['slide'] == 3]")"
 expect "1 in the chart the series the narration names, from the text of the chart in the PDF" \
   "['Preisdiagramm', 'Kupfer', 'Aluminium']" "$(q "[r['text'] for r in rows if r['slide'] == 4]")"
-expect "1 every one a full loop" 10 "$(q "len(loops)")"
+expect "1 the long entries at their start, the formula as text and the equation of PowerPoint whole" \
+  "[('Die Pumpe', 'start'), ('Das Ventil', 'start'), ('Leistung: P', 'whole'), ('F=m⋅a', 'whole')]" \
+  "$(q "[(' '.join(r['text'].split()[:2]), r['how']) for r in rows if r['slide'] == 5]")"
+expect "1 the short entries of a list whole, the schema, its boxes and the chart whole" \
+  "['whole', 'whole', 'whole', 'whole', 'line', 'line', 'line', 'whole', 'whole', 'whole']" \
+  "$(q "[r['how'] for r in rows if r['slide'] < 5]")"
+expect "1 of a long entry only the start of its first line, about a quarter of it, in whole words" True \
+  "$(q "all(abs(r['box'][0] - e['box'][0]) <= 2 and abs(r['box'][1] - e['box'][1]) <= 2
+             and 0.15 <= (r['box'][2] - r['box'][0]) / (e['box'][2] - e['box'][0]) <= 0.4
+             and r['box'][3] - r['box'][1] <= 0.6 * (e['box'][3] - e['box'][1])
+             and ink(r['slide'], r['box'][2] + 3, r['box'][1] + 4, r['box'][3] - 4) < 60
+             for r in rows if r['how'] == 'start' for e in [els[r['text']]])")"
+expect "1 every one a full loop" 14 "$(q "len(loops)")"
 expect "1 a loop starts when the sentence names the component, or right after the previous move" True \
   "$(q "all(0 <= r['t_loop'] - r['t_named'] <= 0.8 or abs(r['t_move'] - rows[k - 1]['t_still']) < 0.01
              for k, r in enumerate(rows) if r['done'] == 'loop')")"
@@ -217,7 +284,12 @@ expect "1 moves one after another" True \
 expect "1 the dot appears with its first loop and stays" True \
   "$(q "abs(first / FPS - max(0, rows[0]['t_loop'] - 0.3)) <= 1 / FPS and all(x['p'] for x in fr[first:])")"
 expect "1 each loop once around its component, clockwise, outside it, ending a little short of its start or past it" \
-  True "$(q "all(330 <= sweep(r) <= 430 and outside(r) and gap(r) <= 0.15 for r in loops)")"
+  True "$(q "all(330 <= sweep(r) <= 430 and outside(r) and gap(r) <= 0.15 for r in loops if r['how'] == 'whole')")"
+expect "1 an entry of a list: about once around it (0.75 to 1.75 turns, either way), outside it" True \
+  "$(q "all(0.7 * 360 <= abs(sweep(r)) <= 1.8 * 360 and outside(r) for r in loops if r['how'] != 'whole')")"
+expect "1 an entry of a list: then the dot rests on its left, beside the text" True \
+  "$(q "all(rest(r)[0] <= r['box'][0] - 0.3 * DOT and r['box'][1] - 0.3 * DOT <= rest(r)[1] <= r['box'][3] + 0.3 * DOT
+             for r in loops if r['how'] != 'whole')")"
 expect "1 by hand: the loops around the three boxes of the same size all differ (by 4 px or more on a side)" True \
   "$(q "all(max(abs(a - b) for a, b in zip(ext(r), ext(s))) >= 4 for r, s in itertools.combinations(
           [r for r in loops if r['text'] in ('Pumpe', 'Ventil', 'Tank')], 2))")"
@@ -297,6 +369,87 @@ expect "3 no move before its slide starts" "slide 2 not before it starts True" "
 expect "3 no move into the next slide" "slide 1 done before it ends True" "$(grep '^slide 1' plan.txt)"
 expect "3 shown from the first loop on" "hidden only before it appears True" "$(grep '^hidden' plan.txt)"
 expect "3 no jump anywhere" "never faster than 2500 px/s True" "$(grep '^never' plan.txt)"
+
+echo "== 4 what of a text the dot circles"
+python3 - "$ROOT/digilector.py" > text.txt 2>&1 <<'EOF'
+import importlib.util, os, sys, tempfile
+from pathlib import Path
+os.environ.update(W='1280', H='720', FPS='25')
+spec = importlib.util.spec_from_file_location('dl', sys.argv[1])
+dl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dl)
+g = {'ox': 0, 'oy': 0, 'sw': 1280, 'sh': 720}
+
+
+def line(y, *words):                              # a text line of the PDF, 40 px high: words (text, x0, x1)
+    w = [[a, y, b, y + 40, t] for t, a, b in words]
+    return {'b': [w[0][0], y, w[-1][2], y + 40], 'raw': ' '.join(t for t, *_ in words), 'w': w}
+
+
+long = line(100, ('•', 100, 112), ('Die', 130, 170), ('Pumpe', 180, 260), ('fördert', 270, 350), ('das', 360, 400),
+            ('Kühlwasser', 410, 560), ('zum', 570, 620), ('Wärmetauscher', 630, 900))
+print('a long line', dl.text_start({'box': [100, 100, 900, 140]}, [long], 1280))
+print('one that wraps', dl.text_start({'box': [100, 100, 900, 190]}, [long, line(150, ('der', 130, 180),
+                                                                                  ('Anlage', 190, 300))], 1280))
+print('a short one', dl.text_start({'box': [100, 100, 420, 140]}, [line(100, ('•', 100, 112), ('Druck', 130, 250),
+                                                                         ('messen', 260, 420))], 1280))
+print('its first word most of it', dl.text_start({'box': [100, 100, 560, 140]}, [line(
+    100, ('•', 100, 112), ('Temperaturregelung', 130, 480), ('an', 490, 560))], 1280))
+print('no words', dl.text_start({'box': [100, 100, 900, 140]}, [], 1280))
+print('a table row', dl.text_start({'box': [100, 295, 1000, 345]}, [
+    line(300, ('Pumpe', 110, 220)), line(300, ('3', 500, 520), ('kW', 530, 580)), line(300, ('läuft', 900, 990))], 1280))
+print('formulas', [bool(dl.formula([{'text': t}])) for t in ('P = U · I', 'Leistung: P = U · I', 'η = P_ab / P_zu',
+                                                           '∑ x', 'Kosten ≈ 30 % höher als geplant',
+                                                           'Die Pumpe fördert das Wasser')],
+      bool(dl.formula([{'text': 'x', 'eq': True}])))
+eq = [(s['kind'], s['pars']) for s in dl.extract_pptx('dot.pptx')['slides'][4]['shapes']
+      if s['pars'] and s['pars'][0].get('eq')]
+print('the equation of PowerPoint', eq)
+els = [{'n': 1, 'kind': 'par', 'text': 'Die Pumpe fördert das Kühlwasser zum Wärmetauscher', 'box': [100, 100, 900, 140]},
+       {'n': 2, 'kind': 'text', 'text': 'Tank', 'box': [100, 400, 300, 500], 'shape': True},
+       {'n': 3, 'kind': 'par', 'text': 'Leistung: P = U · I', 'box': [100, 200, 500, 240], 'formula': True},
+       {'n': 4, 'kind': 'picture', 'text': 'Anlage', 'box': [600, 300, 1000, 600]},
+       {'n': 5, 'kind': 'text', 'text': 'Ventil', 'box': [700, 400, 800, 430]},
+       {'n': 6, 'kind': 'picture', 'text': 'Hintergrund', 'box': [0, 0, 1280, 720]}]
+it = {'els': els, 'plines': [long], 'sents': [(t, None) for t in ('Die Pumpe.', 'Der Tank.', 'Die Leistung.', 'Das Ventil.')],
+      'map': [1, 2, 3, 5], 'times': [(0, 1), (1, 2), (2, 3), (3, 4)]}
+print('circled whole', [(text, start is None) for _, _, text, start in dl.dot_targets(it, g)])
+
+
+def item(start, dur, sents):                      # sents: (text, element, t0, t1)
+    return {'idx': 1, 'start': start, 'dur': dur, 'nframes': round(dur * 25), 'els': els[:1] + [
+        {'n': 2, 'kind': 'par', 'text': 'Temperatur regeln', 'box': [100, 400, 500, 450]},
+        {'n': 3, 'kind': 'par', 'text': 'Leistung berechnen', 'box': [800, 600, 1200, 650]}],
+            'sents': [(s[0], None) for s in sents], 'map': [s[1] for s in sents], 'times': [s[2:] for s in sents]}
+
+
+work = Path(tempfile.mkdtemp())
+at, appear = dl.dot_plan([item(0.0, 8.0, [('Die Pumpe.', 1, 0.1, 0.4), ('Die Temperatur.', 2, 3.6, 3.8),
+                                          ('Die Leistung.', 3, 4.2, 4.6)])], g, work)
+p = at(3.95)
+print('no time to circle it: only the way, to its left', [r.split('\t')[5] for r in (work / 'dot.tsv').read_text(
+    ).splitlines()[1:]], 100 - 0.3 * dl.DOT >= p[0] and 400 - 13 <= p[1] <= 450 + 13)
+EOF
+expect "4 a long line: its first quarter in whole words" "a long line [100, 100, 260, 140]" \
+  "$(grep '^a long line' text.txt || cat text.txt)"
+expect "4 one that wraps: the start of its first line" "one that wraps [100, 100, 260, 140]" \
+  "$(grep '^one that wraps' text.txt)"
+expect "4 a short one (up to a third of the slide): all of it" "a short one [100, 100, 420, 140]" \
+  "$(grep '^a short one' text.txt)"
+expect "4 its first word most of the line: all of it" "its first word most of it [100, 100, 560, 140]" \
+  "$(grep '^its first word' text.txt)"
+expect "4 without the words of the PDF: all of it" "no words [100, 100, 900, 140]" "$(grep '^no words' text.txt)"
+expect "4 a table row: the start of its first cells" "a table row [110, 300, 220, 340]" "$(grep '^a table row' text.txt)"
+expect "4 formulas: an equation, a relation or a big operator with at most two words" \
+  "formulas [True, True, True, True, False, False] True" "$(grep '^formulas' text.txt)"
+expect "4 an equation of PowerPoint (mc:AlternateContent) is a component, its text in plain letters" \
+  "the equation of PowerPoint [('shape', [{'level': 0, 'text': 'F=m⋅a', 'eq': True}])]" \
+  "$(grep '^the equation' text.txt)"
+expect "4 a bullet at its start, also on a picture behind all; a box of a schema, a formula, a label whole" \
+  "circled whole [('Die Pumpe fördert das Kühlwasser zum Wärmetauscher', False), ('Tank', True), ('Leistung: P = U · I', True), ('Ventil', True)]" \
+  "$(grep '^circled whole' text.txt)"
+expect "4 no time to circle an entry: the dot goes to its left all the same" \
+  "no time to circle it: only the way, to its left ['loop', 'way', 'loop'] True" "$(grep '^no time' text.txt)"
 
 if [ "$FAILED" -gt 0 ]; then
   echo "$FAILED checks failed, logs in $OUT"

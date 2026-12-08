@@ -31,16 +31,18 @@ localhost oder im LAN.
   `llama-server` aus llama.cpp) ordnet jeden Satz einem Folienelement zu, auf Wunsch mit Blick auf
   das Folienbild. Ohne LLM übernimmt ein Stichwortabgleich.
 - **Genaue Geometrie:** einzelne Aufzählungspunkte (auch mehrzeilig), Tabellenzeilen, Bilder,
-  Diagramme und Formen in (skalierten) Gruppen – aus der gerenderten Seite, nicht geschätzt.
+  Diagramme, Formeln und Formen in (skalierten) Gruppen – aus der gerenderten Seite, nicht geschätzt.
 - **Markierungsstile:** Kasten, Spotlight, wandernder Laserpunkt, Kasten + Punkt oder Spotlight + Punkt.
   Der Laserpunkt zieht eine ruhige Bahn durch das ganze Video: Nennt der Sprechertext eine Komponente,
   fährt er hin und umkreist sie einmal – in einem Schema oder Diagramm die beschriftete Stelle, die der Satz
-  nennt (eine Form der Gruppe oder Text einer Vektorgrafik bzw. eines Diagramms, etwa ein Legendeneintrag) –,
-  sonst steht er still, auch über Folienwechsel hinweg. Jede Runde ist wie von Hand gezogen: etwas
-  geneigt, mal weiter, mal enger, endet ein wenig vor oder hinter ihrem Anfang – nie zweimal gleich. Kein
-  Zittern, keine Sprünge, keine Ruheecke; er erscheint mit seiner ersten Runde. Was er wann umkreist hat:
-  `dot.tsv` im Arbeitsordner. Ein [Foto-Avatar](#avatar-optional) schaut kurz zur Folie, wo eine
-  Komponente genannt wird.
+  nennt (eine Form der Gruppe oder Text einer Vektorgrafik bzw. eines Diagramms, etwa ein Legendeneintrag),
+  eine Formel, ein Bild oder ein Diagramm als Ganzes. Einen Eintrag einer Aufzählung – oder eine
+  Tabellenzeile, einen Titel, einen Absatz – umkreist er an seinem Anfang, einen langen etwa im ersten
+  Viertel (auf ganze Wörter), einen kurzen ganz, und bleibt dann links daneben stehen. Sonst steht er still,
+  auch über Folienwechsel hinweg. Jede Runde ist wie von Hand gezogen: etwas geneigt, mal weiter, mal
+  enger, endet ein wenig vor oder hinter ihrem Anfang – nie zweimal gleich. Kein Zittern, keine Sprünge,
+  keine Ruheecke; er erscheint mit seiner ersten Runde. Was er wie und wann umkreist hat: `dot.tsv` im
+  Arbeitsordner. Ein [Foto-Avatar](#avatar-optional) schaut kurz zur Folie, wo eine Komponente genannt wird.
 - **Manuelle Steuerung:** Marker im Sprechertext übersteuern die automatische Zuordnung.
 - **Exakt synchron:** TTS pro Satz, bildgenaues Audio/Video, Untertitel (SRT + MP4-Spur),
   Lautheitsnormalisierung.
@@ -88,8 +90,8 @@ du durch Zuschauen und Zuhören lernen kannst.
 
 ## Funktionsweise
 
-1. PPTX lesen (python-pptx): Formen, Gruppen, Tabellen, Bilder, Notizen.
-2. PDF → PNG rendern (LibreOffice, Poppler), Textzeilen-Boxen aus dem PDF übernehmen.
+1. PPTX lesen (python-pptx): Formen, Gruppen, Tabellen, Bilder, Formeln, Notizen.
+2. PDF → PNG rendern (LibreOffice, Poppler), die Boxen der Textzeilen und Wörter aus dem PDF übernehmen.
 3. Notizen in Sätze zerlegen, jeden Satz einem Element zuordnen (LLM, Stichworte oder Marker).
 4. Jeden Satz synthetisieren (audilekt), Tonspur pro Folie mit Pausen bauen → exakte Zeiten.
 5. Wahlweise das Porträtfoto in ComfyUI mit der Tonspur animieren, ein Stück pro Folie.

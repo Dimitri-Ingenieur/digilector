@@ -100,6 +100,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -346,8 +347,40 @@ def extract_pptx(path):
             if s.shape_type == MSO_SHAPE_TYPE.GROUP:
                 out.append(all_text(s.shapes))
             elif getattr(s, 'has_text_frame', False) and s.has_text_frame:
-                out.append(s.text_frame.text)
+                out.append(' '.join(par_text(p)[0] for p in s.text_frame.paragraphs))
         return ' '.join(t for t in out if t.strip())
+
+    mc, omml = ('{http://schemas.openxmlformats.org/markup-compatibility/2006}',
+                '{http://schemas.openxmlformats.org/officeDocument/2006/math}')
+    kinds = {qn(t) for t in ('p:sp', 'p:grpSp', 'p:graphicFrame', 'p:cxnSp', 'p:pic')}
+
+    def unwrap(tree):
+        """Shapes that PowerPoint keeps in mc:AlternateContent - a text box with an equation, say - and python-pptx
+        skips: in their place the shapes of mc:Choice, else those of mc:Fallback (for an equation a picture of it)."""
+        for ac in list(tree.iter(mc + 'AlternateContent')):
+            up = ac.getparent()
+            if up is None or up.tag not in (qn('p:spTree'), qn('p:grpSp')):
+                continue
+            for alt in (ac.find(mc + 'Choice'), ac.find(mc + 'Fallback')):
+                got = [k for k in alt if k.tag in kinds] if alt is not None else []
+                for k in got:
+                    ac.addprevious(k)
+                if got:
+                    break
+            up.remove(ac)
+
+    def par_text(p):
+        """The text of a paragraph with its equations, which python-pptx leaves out -> (text, has an equation)."""
+        out, eq = [], False
+        for el in p._p.iterchildren('*'):
+            if el.tag in (qn('a:r'), qn('a:fld')):
+                out.append(''.join(t.text or '' for t in el.iter(qn('a:t'))))
+            elif el.tag == qn('a:br'):
+                out.append(' ')
+            elif next(el.iter(omml + 'oMath'), None) is not None:
+                eq = True                    # P = U · I, its letters in plain type
+                out.append(f" {unicodedata.normalize('NFKC', ''.join(t.text or '' for t in el.iter(omml + 't')))} ")
+        return re.sub(r'\s+', ' ', ''.join(out)).strip(), eq
 
     prs = Presentation(path)
     deck = {'w': prs.slide_width, 'h': prs.slide_height, 'slides': []}
@@ -356,6 +389,7 @@ def extract_pptx(path):
         if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
             notes = slide.notes_slide.notes_text_frame.text
         shapes, gparts = [], {}
+        unwrap(slide.shapes._spTree)
         for shp, box, up in walk(slide.shapes):
             el = shp._element
             if shp.shape_type != MSO_SHAPE_TYPE.GROUP and el.tag.split('}')[-1] != 'cxnSp':
@@ -396,9 +430,9 @@ def extract_pptx(path):
             pars, rows = [], []
             if getattr(shp, 'has_text_frame', False) and shp.has_text_frame:
                 for p in shp.text_frame.paragraphs:
-                    t = re.sub(r'\s+', ' ', p.text.replace('\v', ' ')).strip()
+                    t, eq = par_text(p)
                     if t:
-                        pars.append({'level': p.level, 'text': t})
+                        pars.append({'level': p.level, 'text': t, **({'eq': True} if eq else {})})
             if kind == 'table':
                 yy = 0
                 for r in shp.table.rows:
@@ -454,8 +488,11 @@ def pdf_pages(pdf, work):
     for pg in ET.parse(out).getroot().iter(ns + 'page'):
         lines = []
         for ln in pg.iter(ns + 'line'):
-            txt = ' '.join((w.text or '') for w in ln.iter(ns + 'word'))
-            lines.append({'b': [float(ln.get(k)) for k in ('xMin', 'yMin', 'xMax', 'yMax')], 'raw': txt})
+            ws = list(ln.iter(ns + 'word'))
+            lines.append({'b': [float(ln.get(k)) for k in ('xMin', 'yMin', 'xMax', 'yMax')],
+                          'raw': ' '.join((w.text or '') for w in ws),
+                          'w': [[float(w.get(k)) for k in ('xMin', 'yMin', 'xMax', 'yMax')] + [w.text or '']
+                                for w in ws]})
         pages.append({'w': float(pg.get('width')), 'h': float(pg.get('height')), 'lines': lines})
     return pages
 
@@ -560,17 +597,18 @@ def build_elements(sl, g, plines):
                 els.append({'kind': 'row', 'text': r['text'], 'box': gb})
         elif s['pars'] and s.get('auto'):
             # shape with text (box in a diagram): highlight the whole shape
-            els.append({'kind': 'text', 'text': ' '.join(p['text'] for p in s['pars']), 'box': bx, 'level': 0})
+            els.append({'kind': 'text', 'text': ' '.join(p['text'] for p in s['pars']), 'box': bx, 'level': 0,
+                        'shape': True})
         elif s['pars']:
             texts = [p['text'] for p in s['pars']]
             if s['title'] or len(texts) == 1:
                 mb = match_units([' '.join(texts)], cand)[0]
                 els.append({'kind': 'title' if s['title'] else 'text', 'text': ' '.join(texts),
-                             'box': mb or bx, 'level': 0})
+                             'box': mb or bx, 'level': 0, **formula(s['pars'])})
             else:
                 m = fill_gaps(match_units(texts, cand), bx)
                 for p, mb in zip(s['pars'], m):
-                    els.append({'kind': 'par', 'text': p['text'], 'box': mb, 'level': p['level']})
+                    els.append({'kind': 'par', 'text': p['text'], 'box': mb, 'level': p['level'], **formula([p])})
         elif s['kind'] in ('picture', 'chart', 'graphic', 'group', 'table'):
             e = {'kind': s['kind'], 'text': (s['descr'] or s['name'])[:300], 'box': bx}
             if s.get('parts'):
@@ -591,6 +629,16 @@ def build_elements(sl, g, plines):
 
 DIAGRAMS = ('picture', 'chart', 'graphic', 'group')
 MAX_PARTS = 8
+MATH = set('=≈≠≤≥≡∝∑∏∫∮√∂∇')
+
+
+def formula(pars):
+    """{'formula': True} for paragraphs that are a formula: an equation of PowerPoint in them, or text with a
+    relation or a big operator (=, ≈, ≤, ∑, ∫, √ ...) and at most two words of three letters or more (P = U · I;
+    Leistung: P = U · I) - else {}."""
+    t = unicodedata.normalize('NFKC', ' '.join(p['text'] for p in pars))
+    eq = any(p.get('eq') for p in pars) or any(c in MATH for c in t) and len(re.findall(r'[^\W\d_]{3,}', t)) <= 2
+    return {'formula': True} if eq else {}
 
 
 def tidy_parts(parts, box):
@@ -829,7 +877,8 @@ def el_desc(e, g):
     pos = ['top', 'middle', 'bottom'][min(2, int(3 * cy / g['sh']))] + '-' + \
           ['left', 'center', 'right'][min(2, int(3 * cx / g['sw']))]
     lvl = f", level {e['level'] + 1}" if e.get('level') else ''
-    return f"{e['n']} [{KIND_LABEL.get(e['kind'], e['kind'])}{lvl}, {pos}] {e['text'][:220]}"
+    kind = 'formula' if e.get('formula') else KIND_LABEL.get(e['kind'], e['kind'])
+    return f"{e['n']} [{kind}{lvl}, {pos}] {e['text'][:220]}"
 
 
 def llm_map(no, els, sents, g, som=None):
@@ -883,7 +932,8 @@ STOP = set(('der die das und oder ein eine einer eines einem einen den dem des i
 CUES = {'picture': ('bild', 'abbildung', 'foto', 'grafik', 'schema', 'skizze', 'image', 'picture', 'figure'),
         'chart': ('diagramm', 'kurve', 'plot', 'chart', 'graph', 'verlauf'),
         'graphic': ('grafik', 'schema', 'diagramm', 'darstellung'),
-        'table': ('tabelle', 'table'), 'row': ('tabelle', 'table')}
+        'table': ('tabelle', 'table'), 'row': ('tabelle', 'table'), 'formula': ('formel', 'gleichung', 'formula',
+                                                                                'equation')}
 
 
 WORD = re.compile(r'\d+(?:[.,]\d+)?|[^\W\d_]+')
@@ -915,7 +965,7 @@ def lex_map(els, sents):
             if e['kind'] == 'title':
                 continue
             sc = sum(math.log(1 + n / df[k]) for k in sk & ks)
-            if any(c in sl for c in CUES.get(e['kind'], ())):
+            if any(c in sl for c in CUES.get('formula' if e.get('formula') else e['kind'], ())):
                 sc += 1.0
             if sc > bs:
                 best, bs = e['n'], sc
@@ -1333,14 +1383,39 @@ def word_at(s, ks):
     return None
 
 
-def dot_targets(it):
-    """What the laser dot circles on a slide, and when: [(local time, box, text)]. A sentence that turns to
-    another element (as the LLM or the keywords matched it) names that element - in a schema or chart the
-    label whose words it uses, if it uses any (a text box of the schema, or text of a vector graphic as the
-    PDF has it), else the schema as a whole; a sentence that stays with a schema can name another of its
-    labels. The loop starts as the sentence says the first word of it (from its position in the sentence),
-    otherwise as the sentence starts. Sentences that stay with what was shown last leave the dot where it is."""
+def text_start(e, plines, sw):
+    """What of a line of text the laser dot circles - a bullet, a table row, a title, a paragraph, also one that
+    wraps: the start of its first line, about a quarter of it in whole words (the text lines of the PDF, plines,
+    give the words), at least its first word; all of it if it is a single line of at most a third of the slide
+    width sw, if its first words make most of the line, or without the words."""
+    x0, y0, x1, y1 = e['box']
+    own = sorted((ln for ln in plines if x0 - 2 <= (ln['b'][0] + ln['b'][2]) / 2 <= x1 + 2
+                  and y0 - 2 <= (ln['b'][1] + ln['b'][3]) / 2 <= y1 + 2), key=lambda ln: ln['b'][1])
+    first = [ln for ln in own if (ln['b'][1] + ln['b'][3]) / 2 <= own[0]['b'][3]]   # all cells of a table row
+    words = sorted((w for ln in first for w in ln.get('w', ()) if any(c.isalnum() for c in w[4])),
+                   key=lambda w: w[0])
+    if not words:
+        return e['box']
+    lb, more = ubox([ln['b'] for ln in first]), len(first) < len(own)
+    end = min((w[2] for w in words), key=lambda x: abs(x - (lb[0] + 0.25 * (lb[2] - lb[0]))))
+    if not more and (lb[2] - lb[0] <= sw / 3 or end - lb[0] >= 0.6 * (lb[2] - lb[0])):
+        return e['box']
+    return [lb[0], lb[1], end, lb[3]]
+
+
+def dot_targets(it, g=None):
+    """What the laser dot circles on a slide, and when: [(local time, box of the component, text, start)]. A
+    sentence that turns to another element (as the LLM or the keywords matched it) names that element - in a
+    schema or chart the label whose words it uses, if it uses any (a text box of the schema, or text of a vector
+    graphic as the PDF has it), else the schema as a whole; a sentence that stays with a schema can name another
+    of its labels. The loop starts as the sentence says the first word of it (from its position in the sentence),
+    otherwise as the sentence starts. Sentences that stay with what was shown last leave the dot where it is.
+    start: for a line of text - an entry of a list, a table row, a title or a paragraph, not a formula and not a
+    label in a schema - the part of it that the dot circles before it rests on its left (text_start); None for a
+    component that it circles whole: a formula, a schema, a picture, a chart, a label in a schema. g: the slide
+    on the video (sw, sh), default the whole video."""
     els = it['els']
+    sw, sh = (g['sw'], g['sh']) if g else (W, H)
 
     def inside(b, c):
         x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
@@ -1378,14 +1453,17 @@ def dot_targets(it):
         prev = m
         if not new:
             continue
-        last, box = u, units[u][1]
+        last, box, start = u, units[u][1], None
         if u != m - 1:                       # the component of the schema that carries the label
             own = [p for p in e.get('parts', []) if p[0] - 6 <= box[0] and p[1] - 6 <= box[1]
                    and p[2] + 6 >= box[2] and p[3] + 6 >= box[3] and area(p) <= 0.25 * area(e['box'])]
             if own:
                 box = min(own, key=area)
+        elif e['kind'] in ('title', 'text', 'par', 'row') and not e.get('shape') and not e.get('formula') and not any(
+                inside(box, d) and area(d) < 0.5 * sw * sh for d in diagrams):   # not a label (a backdrop is none)
+            start = [round(v, 1) for v in text_start(e, it.get('plines', []), sw)]
         w = word_at(txt, sk & uk[u]) or 0.0
-        out.append((round(max(0.0, t0 + (t1 - t0) * w - lead), 3), [round(v, 1) for v in box], units[u][0]))
+        out.append((round(max(0.0, t0 + (t1 - t0) * w - lead), 3), [round(v, 1) for v in box], units[u][0], start))
     return out
 
 
@@ -1484,16 +1562,17 @@ def dot_ring(box, g, rnd=None):
             return pts, m, c
 
 
-def entry(ring, p):
-    """Index of the ring point where the dot coming from p joins the loop: where its straight way runs along
-    the loop (a tangent), so that it circles on without a kink."""
+def entry(ring, p, s=1):
+    """Index of the ring point where the dot coming from p joins the loop as it goes round in direction s (1:
+    clockwise, -1: counterclockwise): where its straight way runs along the loop (a tangent), so that it circles
+    on without a kink."""
     k = len(ring)
     best, bi = -2.0, min(range(k), key=lambda i: (ring[i][0] - p[0]) ** 2 + (ring[i][1] - p[1]) ** 2)
     if math.hypot(ring[bi][0] - p[0], ring[bi][1] - p[1]) < 4:
         return bi
     for i in range(k):
         dx, dy = ring[i][0] - p[0], ring[i][1] - p[1]
-        tx, ty = ring[(i + 1) % k][0] - ring[i - 1][0], ring[(i + 1) % k][1] - ring[i - 1][1]
+        tx, ty = s * (ring[(i + 1) % k][0] - ring[i - 1][0]), s * (ring[(i + 1) % k][1] - ring[i - 1][1])
         d, t = math.hypot(dx, dy), math.hypot(tx, ty)
         if d > 0 and t > 0 and (dx * tx + dy * ty) / (d * t) > best + 1e-9:
             best, bi = (dx * tx + dy * ty) / (d * t), i
@@ -1525,28 +1604,33 @@ def dot_plan(items, g, work=None):
     the narration names the next component, it moves there in a gentle curve, joins the loop around it along
     the loop, circles it once by hand - every loop a little different in shape and pace, ending a little
     before or past where it began - and stands still where it ended, without a tremor, across slide changes,
-    until the narration names the next one. A move fits into its slide and ends before the next one is due
-    (up to 1.6 times faster; else only the way there, else not at all). The same deck gives the same path.
-    Returns at(t) - the dot center at time t of the video, None before it appears - and the time it appears
-    (None: never)."""
+    until the narration names the next one. A line of text - an entry of a list, say - it circles at its start
+    (dot_targets), the way round that brings it back to the left of the text after about one turn, and rests
+    there, beside the text. A move fits into its slide and ends before the next one is due (up to 1.6 times
+    faster; else only the way there - for a line of text to its left -, else not at all). The same deck gives
+    the same path. Returns at(t) - the dot center at time t of the video, None before it appears - and the time
+    it appears (None: never)."""
     mv = float(E('DOT_MOVE', '0.35'))
     lx0, lx1, ly0, ly1 = dot_area(g)
-    trig = [(it['start'] + t, box, what, it) for it in items for t, box, what in dot_targets(it)]
+    trig = [(it['start'] + t, box, what, start, it) for it in items for t, box, what, start in dot_targets(it, g)]
     moves, p, free, appear, rows = [], None, 0.0, None, []
-    for k, (T, box, text, it) in enumerate(trig):
+    for k, (T, box, text, start, it) in enumerate(trig):
         s0, s1 = it['start'], it['start'] + it['dur']
         limit = min(s1 - 0.05, trig[k + 1][0] - 0.1 if k + 1 < len(trig) else s1)
-        rnd = random.Random(hsh('dot', f'{T:.3f}', box, text))
-        ring, m, clear = dot_ring(box, g, rnd)
-        per = sum(math.hypot(ring[i][0] - ring[i - 1][0], ring[i][1] - ring[i - 1][1]) for i in range(len(ring)))
+        how = 'whole' if start is None else 'line' if start == box else 'start'
+        rnd = random.Random(hsh('dot', f'{T:.3f}', start or box, text))
+        ring, m, clear = dot_ring(start or box, g, rnd)
+        n = len(ring)
+        per = sum(math.hypot(ring[i][0] - ring[i - 1][0], ring[i][1] - ring[i - 1][1]) for i in range(n))
         vl = per / (min(3.0, max(1.5, 1.2 + 0.6 * per / H)) * rnd.uniform(0.88, 1.15))
         more = rnd.uniform(-0.03, 0.12)      # the loop ends a little before or past where it began,
         drift = rnd.uniform(-min(0.3 * m, max(0.0, clear - 3)) if clear is not None else -0.3 * m, 0.4 * m)
         pace, phase, bow = rnd.uniform(0.08, 0.16), rnd.uniform(0, 2 * math.pi), rnd.uniform(-0.08, 0.08)
+        if start is not None:                # ... a line of text: close to its left end, where the dot rests
+            more = rnd.uniform(-0.02, 0.02)
 
-        def loop(i):                         # ... and a little inside or outside of it (drift)
-            n = len(ring)
-            idx = [(i + j) % n for j in range(n + round(more * n) + 1)]
+        def loop(i, steps, s=1):             # ... and a little inside or outside of it (drift)
+            idx = [(i + s * j) % n for j in range(steps + 1)]
             out = []
             for j, r in enumerate(idx):
                 (px, py), (qx, qy) = ring[r - 1], ring[(r + 1) % n]
@@ -1554,19 +1638,33 @@ def dot_plan(items, g, work=None):
                 out.append((min(lx1, max(lx0, ring[r][0] + (qy - py) * d)),
                             min(ly1, max(ly0, ring[r][1] - (qx - px) * d))))
             return out
-        if p is None:                        # first appearance: at the left end of the loop
-            ways = [(loop(0), 0, vl), (ring[:1], 0, vl)]
-        else:
-            i = entry(ring, p)
-            q = ring[i]
+
+        def way(q):                          # from p to q, bent to one side, joining q along it all the same
             d = math.hypot(q[0] - p[0], q[1] - p[1])
             line = along([p, q], 2.0)[:-1] if d >= 4 else []
-            for j, (x, y) in enumerate(line):  # bent to one side, joining the loop along it all the same
+            for j, (x, y) in enumerate(line):
                 u = j / len(line)
                 b = bow * u * (1 - u) ** 2 / 0.148
                 line[j] = (min(lx1, max(lx0, x - (q[1] - p[1]) * b)), min(ly1, max(ly0, y + (q[0] - p[0]) * b)))
-            va = max(vl, d / max(0.15, min(1.3, mv + 0.55 * d / H) - 0.2))
-            ways = [(line + loop(i), len(line), va)] + ([(line + [q], len(line), va)] if line else [])
+            return line, max(vl, d / max(0.15, min(1.3, mv + 0.55 * d / H) - 0.2))
+        if p is None:                        # first appearance: at the left end of the loop
+            ways = [(loop(0, n + round(more * n)), 0, vl), (ring[:1], 0, vl)]
+        elif start is None:
+            i = entry(ring, p)
+            line, va = way(ring[i])
+            ways = [(line + loop(i, n + round(more * n)), len(line), va)] + (
+                [(line + [ring[i]], len(line), va)] if line else [])
+        else:                                # back at the left end (ring[0]) after 0.75 to 1.75 turns, nearest one
+            turns = []
+            for s in (1, -1):
+                i = entry(ring, p, s)
+                st = (-s * i) % n
+                turns.append((abs(st + n * (st < 0.75 * n) - n), -s, i, s, st + n * (st < 0.75 * n)))
+            _, _, i, s, st = min(turns)
+            line, va = way(ring[i])
+            rest, ra = way(ring[0])
+            ways = [(line + loop(i, max(1, st + round(more * n)), s), len(line), va)] + (
+                [(rest + ring[:1], len(rest), ra)] if rest else [])
         s_min = max(free, s0)
         done = None
 
@@ -1583,19 +1681,19 @@ def dot_plan(items, g, work=None):
                 done = (max(T - tq / f, s_min), [x / f for x in ts], pts, what)
                 break
         if done is None:
-            rows.append((it['idx'], T, '', '', '', 'skipped', box, text))
+            rows.append((it['idx'], T, '', '', '', 'skipped', how, start or box, text))
             continue
         S, ts, pts, what = done
         if p is None:
             appear = max(s0, S - 0.3)
         moves.append((S, ts, pts))
         p, free = pts[-1], S + ts[-1]
-        rows.append((it['idx'], T, S, S + ts[iq], free, what, box, text))
+        rows.append((it['idx'], T, S, S + ts[iq], free, what, how, start or box, text))
     if work is not None:                     # what the dot circled and when (seconds of the video)
-        write_atomic(work / 'dot.tsv', 'slide\tt_named\tt_move\tt_loop\tt_still\tdone\tbox\ttext\n' + ''.join(
-            '\t'.join([str(s), *[f'{x:.3f}' if x != '' else '' for x in (T, S, L, F)], what,
+        write_atomic(work / 'dot.tsv', 'slide\tt_named\tt_move\tt_loop\tt_still\tdone\thow\tbox\ttext\n' + ''.join(
+            '\t'.join([str(s), *[f'{x:.3f}' if x != '' else '' for x in (T, S, L, F)], what, how,
                        ','.join(f'{v:.0f}' for v in box), re.sub(r'\s+', ' ', text)[:60]]) + '\n'
-            for s, T, S, L, F, what, box, text in rows))
+            for s, T, S, L, F, what, how, box, text in rows))
     starts = [m[0] for m in moves]
 
     def at(t):
@@ -2266,7 +2364,7 @@ def make_avatar(look, items, narration, work, wfl):
     d.mkdir(exist_ok=True)
     pkey = look['pkey']
     level = glance_level()
-    marks = [(it['start'] + t, box) for it in items for t, box, _ in dot_targets(it)] if level != '0' else []
+    marks = [(it['start'] + t, box) for it in items for t, box, *_ in dot_targets(it)] if level != '0' else []
     glance = bool(marks)
     if glance and not wfl['txt']:
         log('   AVATAR_GLANCE: the workflow has no prompt to tell the avatar to glance at the slide '
@@ -2508,10 +2606,12 @@ def run_deck():
     if want_som:
         dbg.mkdir(exist_ok=True)
     items = []
+
+    def px(b):                                # PDF points -> pixels of the video
+        return [g['ox'] + b[0] * g['px'], g['oy'] + b[1] * g['py'], g['ox'] + b[2] * g['px'], g['oy'] + b[3] * g['py']]
     for sl, pi in pairs:
-        plines = [{'b': [g['ox'] + ln['b'][0] * g['px'], g['oy'] + ln['b'][1] * g['py'],
-                         g['ox'] + ln['b'][2] * g['px'], g['oy'] + ln['b'][3] * g['py']],
-                   'n': norm(ln['raw']), 'raw': ln['raw']} for ln in pages[pi]['lines']]
+        plines = [{'b': px(ln['b']), 'n': norm(ln['raw']), 'raw': ln['raw'],
+                   'w': [px(w) + w[4:] for w in ln['w']]} for ln in pages[pi]['lines']]
         els = build_elements(sl, g, plines)
         if E('STYLE', 'box') in DOT_STYLES:
             add_image_parts(els, pngs[pi], g)
