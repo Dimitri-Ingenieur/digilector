@@ -401,12 +401,14 @@ des Fotos.
    „digilector image“ ein Foto und in „digilector audio“ eine kurze WAV wählen, ausführen.
 
 **Zeit und GPU:** Der Autor des Node-Pakets hat auf einer RTX 4090 rund 16 s Rechenzeit pro Sekunde
-Video gemessen (768 × 512, int8-Modell) – eine lange Vorlesung dauert Stunden, probiere also zuerst
-einen kurzen Foliensatz. audilekt gibt seinen VRAM frei, bevor ComfyUI anfängt, und ComfyUI entlädt
-seine Modelle danach.
+Video gemessen, bei 768 × 512 (so viele Pixel, wie dieser Workflow rendert) mit dem int8-Modell –
+eine lange Vorlesung dauert Stunden, probiere also zuerst einen kurzen Foliensatz. audilekt gibt
+seinen VRAM frei, bevor ComfyUI anfängt, und ComfyUI entlädt seine Modelle danach.
 
 **Tipps:** ein frontales Porträt (Gesicht und Schultern, gleichmäßiges Licht, ruhiger Hintergrund);
-der Workflow schneidet es mittig auf 480 × 832 zu (`width`, `height` im Node „LongCat Avatar Video“).
+der Workflow schneidet es mittig auf 512 × 768 zu, die 480p-Größe von LongCat für Hochformat 2:3
+(`width`, `height` im Node „LongCat Avatar Video“; 800 × 1152, die 720p-Größe, ist schärfer, aber
+langsamer).
 LongCat erzeugt 25 Bilder pro Sekunde: Mit `FPS=25` werden sie 1:1 übernommen, bei 30 fps wird jedes
 fünfte Bild doppelt gezeigt. Die Bildrate vor dem ersten Lauf festlegen: Die Stücke enden auf ganzen
 Bildern, eine andere Bildrate ergibt also neue Stücke. Die Modellkarte nennt keine Sprachen; die
@@ -478,9 +480,11 @@ Vorlesung von 30 Minuten ergibt rund 130 Stücke – probiere zuerst einen kurze
 
 **Tipps:**
 
-- Der Workflow schneidet das Foto mittig auf 480 × 864 zu. Für mehr Details `width` und `height` in
-  den Nodes „Photo cropped to the canvas“, „H3 Audio Drive Auto“ und „MiniMax H3 Image to Video“ auf
-  dieselben größeren Werte setzen (Vielfache von 32, höchstens 768 × 1344) – das kostet Zeit und VRAM.
+- Der Workflow schneidet das Foto mittig auf 384 × 576 zu: schnell, aber am unteren Rand (die
+  ComfyUI-Vorlage beginnt bei 0,2 MP; nativ wären es bei diesem Format 768 × 1152). Für mehr
+  Details `width` und `height` in den Nodes „Photo cropped to the canvas“, „H3 Audio Drive Auto“
+  und „MiniMax H3 Image to Video“ auf dieselben größeren Werte setzen (Vielfache von 32, z. B.
+  576 × 864 oder 768 × 1152) – das kostet Zeit und VRAM.
 - H3 erzeugt 24 Bilder pro Sekunde: `FPS=24` übernimmt sie 1:1 (auch in der Weboberfläche).
 - digilector zeigt Bild und Stimme wie im Video, das der Workflow in ComfyUI speichert. Verschiebst
   du dort die Stimme mit `audio_offset_frames` in „H3 Audio Drive Auto“ (Bilder bei 24 fps, positiv:
