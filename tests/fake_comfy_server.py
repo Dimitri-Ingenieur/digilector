@@ -20,7 +20,9 @@ blue, yellow, magenta, cyan for prompt 1, 2, 3, ...), for as long as the audio o
 FAKE_COMFY_TAIL seconds (1.0; negative: shorter), FAKE_COMFY_SIZE (240x320) at the fps of a CreateVideo
 node (25 without one), saved as output/<filename_prefix>_00001_.mp4 like Save Video.
 FAKE_COMFY_DELAY: seconds per prompt (0), FAKE_COMFY_FAIL=oom: every prompt fails with CUDA out of
-memory, FAKE_COMFY_FADE=1: every video fades in from black during its first second.
+memory, FAKE_COMFY_FADE=1: every video fades in from black during its first second, FAKE_COMFY_SPOTS=1:
+from 0.3 s on two spots in the background as a model may draw them, in the top corners of the video (36 x 44):
+a dark gray one on the left, a dark green one on the right.
 Every request is appended to --log as a JSON line (server, method, path, payload; for /prompt the classes
 of the workflow, its image and audio, its texts and its seeds: the inputs text and prompt, seed and
 noise_seed by node); every prompt run as method EXEC with image, audio, seconds, color, fps, output,
@@ -49,6 +51,7 @@ FAIL = os.environ.get('FAKE_COMFY_FAIL', '')
 MISSING = {c for c in os.environ.get('FAKE_COMFY_MISSING', '').split(',') if c}
 SIZE = os.environ.get('FAKE_COMFY_SIZE') or '240x320'
 FADE = os.environ.get('FAKE_COMFY_FADE') == '1'
+SPOTS = os.environ.get('FAKE_COMFY_SPOTS') == '1'
 lock = threading.Condition()
 logf = root = None
 pending, history, running = [], {}, {}       # running: id -> {'prompt', 'stop': Event}
@@ -143,6 +146,8 @@ def execute(pid, prompt, stop):
     fps = float((first('CreateVideo') or {'inputs': {}})['inputs'].get('fps') or 25)
     graph = (f'[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,'
              f'drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=0x{color}:t=fill,format=yuv420p'
+             + (",drawbox=x=0:y=0:w=36:h=44:color=0x404040:t=fill:enable='gte(t,0.3)',"
+                "drawbox=x=iw-36:y=0:w=36:h=44:color=0x307A30:t=fill:enable='gte(t,0.3)'" if SPOTS else '')
              + (',fade=t=in:st=0:d=1' if FADE else '') + '[v]')
     p = subprocess.run(['ffmpeg', '-y', '-v', 'error', '-loop', '1', '-framerate', f'{fps:g}', '-i', str(img),
                         '-i', str(aud), '-filter_complex', graph, '-map', '[v]', '-map', '1:a',

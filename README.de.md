@@ -42,7 +42,7 @@ localhost oder im LAN.
   auch über Folienwechsel hinweg. Jede Runde ist wie von Hand gezogen: etwas geneigt, mal weiter, mal
   enger, endet ein wenig vor oder hinter ihrem Anfang – nie zweimal gleich. Kein Zittern, keine Sprünge,
   keine Ruheecke; er erscheint mit seiner ersten Runde. Was er wie und wann umkreist hat: `dot.tsv` im
-  Arbeitsordner. Ein [Foto-Avatar](#avatar-optional) schaut kurz zur Folie, wo eine Komponente genannt wird.
+  Arbeitsordner.
 - **Manuelle Steuerung:** Marker im Sprechertext übersteuern die automatische Zuordnung.
 - **Exakt synchron:** TTS pro Satz, bildgenaues Audio/Video, Untertitel (SRT + MP4-Spur),
   Lautheitsnormalisierung.
@@ -277,8 +277,7 @@ Alle Optionen sind Umgebungsvariablen (vollständige Liste im Kopf von `digilect
 | `AVATAR_CHUNK` | `120`, H3: `14` | längstes Stück Sprache je ComfyUI-Auftrag in Sekunden; ein Stück pro Folie, längere Folien werden in einer Pause geteilt; bei H3 höchstens 15 |
 | `AVATAR_OFFSET` | `0` | den Avatar so viele Sekunden später als die Sprache zeigen (negativ: früher); ohne Angabe wie im Video, das der Workflow speichert (H3: sein `audio_offset_frames`) |
 | `AVATAR_FADE` | `0.4` | wo ein Stück endet und das nächste beginnt, blendet das eine in so vielen Sekunden in das andere über, in der Pause dort; `0`: harter Schnitt |
-| `AVATAR_KEY` | `auto` | ein Foto mit transparentem Hintergrund wird vor einem Greenscreen animiert (blau, wenn die Person Grün zeigt), der wieder herausgerechnet wird: `auto`, `green`, `blue`, `off` (das Foto, wie es ist) |
-| `AVATAR_GLANCE` | `1` | in einem Stück, in dem der Sprechertext eine Komponente nennt (wo der Laserpunkt sie umkreist, in jedem Stil), bittet der Prompt die Person, einmal dorthin zu schauen: `1` mit den Augen, der Kopf dreht sich ein wenig mit, etwa eine Sekunde; `2` deutlicher, Augen und Kopf, ein bis zwei Sekunden; `0`: die Prompts, wie sie sind |
+| `AVATAR_KEY` | `auto` | ein Foto mit transparentem Hintergrund wird vor einem Greenscreen animiert (blau, wenn die Person Grün zeigt), der wieder herausgerechnet wird – abseits der Person zeigt sich nichts vom Hintergrund: `auto`, `green`, `blue`, `off` (das Foto, wie es ist) |
 | `AVATAR_SEED` | – | jedes Stück wird mit einem eigenen Seed animiert, aus seiner Sprache und dem Foto; eine Zahl: eine neue Fassung jedes Stücks; `workflow`: der im Workflow gespeicherte Seed für alle Stücke |
 | `COMFY_RELEASE` | `1` | Modelle von ComfyUI danach entladen; `0` lässt sie geladen |
 | `DEBUG` / `STOP_AFTER` | `0` / – | Debug-Bilder / nach `extract`, `map` oder `tts` anhalten |
@@ -330,16 +329,13 @@ Kopf steht dann auf dem unteren Rand des Videos. Schneide die Person unten am Bi
 diese Kante die des Videos. `AVATAR_KEY=green` oder `blue` wählt die Farbe, `off` schickt das Foto,
 wie es ist. Ein JPG oder ein PNG ohne Transparenz behält wie bisher seinen Hintergrund als Rechteck.
 
-**Ein Blick zur Folie:** Der Prompt jedes Stücks, in dem der Sprechertext eine Komponente nennt – wo der
-Laserpunkt sie umkreist, in jedem Stil, damit ein anderer Stil keinen neuen Avatar braucht –, bekommt einen
-Satz dazu: Einmal, wenn die erste genannt wird, blickt die Person zur Folie – in Richtung der Komponente,
-von der Ecke des Avatars aus gesehen –, mit den Augen, der Kopf dreht sich nur ein wenig mit, schaut etwa
-eine Sekunde dorthin und dann wieder in die Kamera. MiniMax H3 bekommt den Zeitpunkt als Zeitmarke (seine
-Prompts kennen sie; nicht in den ersten 0,8 s, in denen ein Stück vom Foto ausgeht, und spätestens 1,5 s
-vor seinem Ende), andere Modelle nur früh, etwa in der Mitte oder gegen Ende des Stücks. Wie genau das
-befolgt wird, liegt am Modell: `AVATAR_GLANCE=2` bittet um einen deutlicheren Blick mit Augen und Kopf, `0`
-lässt die Prompts, wie sie sind (nur um die Augen gebeten, schauten die Modelle gar nicht). `avatar.tsv` im
-Arbeitsordner listet die Stücke mit Blick; eine Änderung animiert nur diese neu.
+Was ein Modell in den Schirm malt – einen Fleck, einen Schatten, eine Lichtänderung, wie MiniMax H3 es
+ab und zu tut –, zeigt sich abseits der Person nicht: digilector nimmt, wo die Person ist, aus dem ersten
+Bild der Stücke, in dem das Modell vom Foto ausgeht, und nimmt hinzu, was später damit verbunden ist (der
+gedrehte Kopf, eine Hand); nur dort, mit einem Rand von etwa einem Zwanzigstel der Höhe, zeigt sich
+etwas vom Clip. Wie dunkel das Modell den Schirm stellenweise gemalt hat, lernt es aus dem Hintergrund
+selbst, sodass auch dunklere Stellen verschwinden. `key_matte.png` im Arbeitsordner zeigt, wo die Person
+sein kann.
 
 **Jedes Stück eine eigene Fassung:** Die Workflows haben einen festen Seed (42), damit finge jedes Stück
 mit demselben Rauschen und denselben Bewegungen an. digilector gibt jedem Stück einen eigenen Seed, aus
@@ -506,9 +502,7 @@ der Weboberfläche wählbar:
   Titeln „digilector image“ und „digilector audio“;
 - am Ende ein „Save Video“- (oder „Video Combine“-)Node, bei mehreren der mit dem Titel
   „digilector video“;
-- der Blick zur Folie (`AVATAR_GLANCE`) kommt in den Text seines Prompts: in den Node mit dem Titel
-  „digilector prompt“, sonst in den einzigen Node mit einem `prompt`-Text, sonst in den Text-Encoder des
-  positiven Prompts; der Seed des Stücks (`AVATAR_SEED`) in jeden Eingang `seed` und `noise_seed`;
+- der Seed des Stücks (`AVATAR_SEED`) kommt in jeden Eingang `seed` und `noise_seed`;
 - das Video ist so lang wie der Ton: Ein längeres wird gekürzt, bei einem kürzeren bleibt das letzte
   Bild stehen und digilector warnt;
 - Modelle, die über lange Clips abdriften, brauchen kürzere Stücke, etwa `AVATAR_CHUNK=60` für
@@ -531,8 +525,9 @@ Einleitung) verschwindet nach seinem Ende.
   sich der Kopf am Ende eines LongCat-Stücks weit davon entfernt, zeigt die Überblendung kurz beide
   Haltungen.
 - Damit ein transparentes Foto wieder freigestellt werden kann, braucht der animierte Clip einen
-  einfarbigen Hintergrund: Ändert das Modell ihn (Licht, Schatten), warnt digilector, und Teile davon
-  können sichtbar bleiben.
+  einfarbigen Hintergrund. Was das Modell abseits der Person hineinmalt, bleibt weg; ein Schatten oder
+  Fleck direkt neben der Person kann sichtbar bleiben, und ändert das Modell den ganzen Hintergrund,
+  warnt digilector.
 
 ## Fehlersuche
 

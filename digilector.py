@@ -62,17 +62,13 @@ Environment variables (default in brackets):
       (audio_offset_frames of H3 Audio Drive)
     AVATAR_FADE (0.4): where one piece ends and the next begins, the one fades into the other within
       this many seconds, in the pause around the cut (0: hard cut)
-    AVATAR_GLANCE (1): the prompt of a piece in which the narration names a component (where the laser dot
-      circles it, in every style) asks for one look towards it on the slide: 1 with the eyes, the head
-      turning a little, for about a second; 2 clearer, eyes and head, a second or two; 0: off (the node
-      titled "digilector prompt", else the only "prompt" input, else the text encoder of the positive
-      prompt)
     AVATAR_SEED: every piece is animated with a seed of its own, from its speech and the photo (the same
       piece the same seed, so it stays cached; the inputs seed and noise_seed of the workflow); a number:
       another take of every piece; workflow: the seed saved in the workflow for all pieces
     AVATAR_KEY (auto): a photo with a transparent background is animated in front of a green screen
       (blue if the person shows green) and keyed out again: the head appears without a background on
-      the slides, at the bottom edge. auto | green | blue | off (keep the photo's own background)
+      the slides, at the bottom edge; away from the person nothing of what the model drew into the
+      screen shows. auto | green | blue | off (keep the photo's own background)
   AI_LABEL: visible note in the video, e.g. "AI-generated voice"  AI_LABEL_SIZE (22)
     AI_LABEL_POS (bl, tl with SUBS=burn): tl | tr | bl | br
   AI_META (AI-generated narration and highlighting (digilector), with a photo avatar: narration,
@@ -1845,21 +1841,20 @@ def avatar_profile(wf):
     (5.2 to 15 s) -> {'name', 'chunk' (s), 'max' (s, 0 = no limit), 'min' (s: a shorter piece is animated
     with silence after its speech, the clip cut again), 'offset' (s)}. The offset keeps picture and sound as
     in the video the workflow saves itself, which is how it looks in ComfyUI: H3 Audio Drive returns the
-    sound audio_offset_frames (at 24 fps) later than the picture, so the avatar comes that much earlier.
-    'times': the prompt can say when something happens (H3's own prompts: "At 00:04.500, ...")."""
+    sound audio_offset_frames (at 24 fps) later than the picture, so the avatar comes that much earlier."""
     lag = next((n['inputs'].get('audio_offset_frames') for n in wf.values()
                 if n['class_type'].startswith('H3AudioDrive')), 0)
     offset = 0.0 if isinstance(lag, bool) or not isinstance(lag, (int, float)) else 0.0 - lag / 24
     if any(n['class_type'].startswith(('MiniMaxH3', 'H3Audio')) for n in wf.values()):
-        return {'name': 'MiniMax H3', 'chunk': 14.0, 'max': 15.0, 'min': 5.16, 'offset': offset, 'times': True}
-    return {'name': '', 'chunk': 120.0, 'max': 0.0, 'min': 0.0, 'offset': offset, 'times': False}
+        return {'name': 'MiniMax H3', 'chunk': 14.0, 'max': 15.0, 'min': 5.16, 'offset': offset}
+    return {'name': '', 'chunk': 120.0, 'max': 0.0, 'min': 0.0, 'offset': offset}
 
 
 def load_workflow():
-    """AVATAR_WORKFLOW, a ComfyUI workflow in API format -> {wf, img (photo node), aud (speech node), txt
-    ((node, input) of the prompt text or None), seeds ((node, input) of every seed), key (cache key),
-    profile}. The photo goes into the node titled "digilector image", else into the only LoadImage node, the
-    speech into the node titled "digilector audio", else into the only LoadAudio node."""
+    """AVATAR_WORKFLOW, a ComfyUI workflow in API format -> {wf, img (photo node), aud (speech node), seeds
+    ((node, input) of every seed), key (cache key), profile}. The photo goes into the node titled "digilector
+    image", else into the only LoadImage node, the speech into the node titled "digilector audio", else into the
+    only LoadAudio node."""
     p = workflow_path()
     if not p.is_file():
         w = E('AVATAR_WORKFLOW')
@@ -1887,29 +1882,12 @@ def load_workflow():
             die(f'{p}: node {found[0]} ({wf[found[0]]["class_type"]}) has no input "{key}" for a file name')
         return found[0]
     img, aud = node('image', 'LoadImage', 'image'), node('audio', 'LoadAudio', 'audio')
-
-    def prompt():
-        """Where the workflow takes the text of its prompt -> (node, input), None if it has none: the node
-        titled "digilector prompt", else the only node with a text input "prompt" (MiniMax H3), else the text
-        encoder of the positive prompt (LongCat: CLIPTextEncode)."""
-        for k, n in wf.items():
-            if title(n) == 'digilector prompt':
-                key = next((x for x in ('text', 'prompt') if isinstance(n['inputs'].get(x), str)), None)
-                if key:
-                    return k, key
-        found = [k for k, n in wf.items() if isinstance(n['inputs'].get('prompt'), str)]
-        if len(found) == 1:
-            return found[0], 'prompt'
-        enc = [k for k, n in wf.items() if isinstance(n['inputs'].get('text'), str)]
-        pos = [k for k in enc if any(n['inputs'].get('positive') == [k, 0] for n in wf.values())]
-        neg = [k for k in enc if any(n['inputs'].get('negative') == [k, 0] for n in wf.values())]
-        return (pos[0], 'text') if len(pos) == 1 else (enc[0], 'text') if len(enc) == 1 and not neg else None
     # cache key: what changes the video - not the titles, not the example files the workflow was saved with
     plain = json.loads(json.dumps({k: {'class_type': n['class_type'], 'inputs': n['inputs']} for k, n in wf.items()}))
     plain[img]['inputs']['image'] = plain[aud]['inputs']['audio'] = ''
     seeds = [(k, x) for k, n in wf.items() for x in ('seed', 'noise_seed')
              if isinstance(n['inputs'].get(x), int) and not isinstance(n['inputs'][x], bool)]
-    return {'wf': wf, 'img': img, 'aud': aud, 'txt': prompt(), 'seeds': seeds,
+    return {'wf': wf, 'img': img, 'aud': aud, 'seeds': seeds,
             'key': hsh(json.dumps(plain, sort_keys=True)), 'profile': avatar_profile(wf)}
 
 
@@ -2184,52 +2162,113 @@ def avatar_photo(photo):
     return {'name': pkey + '.png', 'data': lambda: on_screen(photo, screen), 'pkey': pkey, 'screen': screen}
 
 
+def clip_size(f):
+    """Width and height of the video f, rounded down to even numbers (as the avatar track has them)."""
+    wh = run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
+              '-of', 'csv=p=0', f]).strip().split('\n')[0].split(',')
+    try:
+        return tuple(int(v) // 2 * 2 for v in wh[:2])
+    except ValueError:
+        die(f'no video in {f}')
+
+
 def avatar_keyer(pieces, screen, work):
-    """Key the screen out of the avatar: its color as the model drew it (pixels of the screen's hue in the middle of
-    up to three pieces, the median) and two 3D LUTs for ffmpeg: WORK/key_alpha.cube, the alpha from how strongly the
-    screen's channel dominates a color (fully transparent from 70 % of the screen's dominance, opaque below 12 %),
-    and WORK/key_color.cube, the colors without the screen's share at the soft edges (unmixed) and without the
-    screen's color spilled on the person -> {'alpha', 'color'}, file names in WORK."""
+    """Key the screen out of the avatar. Up to twelve pieces show where the person is: in the first frame of each,
+    where the model starts from the photo, what is clearly not the screen, and what is joined to that in the frames
+    at a quarter, half and three quarters of it (the head turned, a hand); around it a margin of about a twentieth of
+    the height, soft at its edge: WORK/key_matte.png. Outside of it nothing of the avatar shows, whatever the model
+    drew into the background there (a spot, a shadow, a light) - unless it is joined to the person. The background
+    outside of it gives the screen as the model drew it: its color (the median) and how far its darker parts go;
+    two 3D LUTs for ffmpeg: WORK/key_alpha.cube, the alpha from how strongly the screen's channel dominates a color
+    (fully transparent from where nearly all of that background is, 50 to 70 % of the screen's dominance; opaque
+    below 12 %), and WORK/key_color.cube, the colors without the screen's share at the soft edges (unmixed) and
+    without the screen's color spilled on the person -> {'alpha', 'color', 'matte'}, file names in WORK."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter
     c, nominal = (1 if screen == 'green' else 2), SCREENS[screen]
-    px = []
-    for p in pieces[::max(1, len(pieces) // 3)][:3]:
+    w, h = clip_size(pieces[0]['file'])
+    frames, first = [], []
+    for p in pieces[::max(1, -(-len(pieces) // 12))][:12]:
         dur = run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', p['file']]).strip()
-        at = float(dur) / 2 if re.fullmatch(r'[\d.]+', dur) else 0.0
-        raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{at:.3f}', '-i', str(p['file']), '-frames:v', '1',
-                              '-vf', 'scale=96:-2:flags=area', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
-                             capture_output=True).stdout
-        px += [tuple(raw[i:i + 3]) for i in range(0, len(raw) - 2, 3)]
-    near = [p for p in px if dominance(p, c) >= 0.45 * dominance(nominal, c)]
-    key = tuple(sorted(p[i] for p in near)[len(near) // 2] for i in range(3)) if near else nominal
-    if len(near) < 0.05 * max(1, len(px)) or dominance(key, c) < 80:
+        for u in (0, 0.25, 0.5, 0.75):
+            at = float(dur) * u if re.fullmatch(r'[\d.]+', dur) else 0.0
+            raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{at:.3f}', '-i', str(p['file']), '-frames:v', '1',
+                                  '-vf', f'scale={w}:{h}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                                 capture_output=True).stdout
+            if len(raw) == w * h * 3:
+                frames.append(Image.frombytes('RGB', (w, h), raw))
+                first.append(not u)
+
+    def dom(im):                             # dominance of the screen's channel per pixel, 0 where it does not
+        ch = im.split()
+        return ImageChops.subtract(ch[c], ImageChops.lighter(*(ch[i] for i in range(3) if i != c)))
+
+    def share(hist, q):                      # the value below which the share q of a histogram lies
+        n, acc = sum(hist), 0
+        for v, k in enumerate(hist):
+            acc += k
+            if acc >= q * n:
+                return v
+        return len(hist) - 1
+    doms, dn = [dom(f) for f in frames], dominance(nominal, c)
+    hist = [sum(x) for x in zip(*(d.histogram() for d in doms))] if doms else [0] * 256
+    lit = hist[round(0.45 * dn):]            # how the screen came out: its dominance, the median of the greenish
+    level = share(lit, 0.5) + round(0.45 * dn) if sum(lit) else dn
+    region, core = Image.new('L', (w, h)), Image.new('L', (w, h))
+    for d, f0 in zip(doms, first):           # clearly not the screen: in any frame, in a first frame
+        m = d.point(lambda v: 255 if v < 0.25 * level else 0)
+        region = ImageChops.lighter(region, m)
+        core = ImageChops.lighter(core, m) if f0 else core
+    if not core.getbbox():                   # no first frame to go by: the person may be anywhere
+        region = Image.new('L', (w, h), 255)
+    else:                                    # the person: as it starts, and what is joined to it in any frame
+        px = region.load()
+        for i, v in enumerate(core.getdata()):
+            if v and px[i % w, i // w] == 255:
+                ImageDraw.floodfill(region, (i % w, i // w), 128)
+        region = region.point(lambda v: 255 if v == 128 else 0)
+    matte = region.filter(ImageFilter.GaussianBlur(h / 40)).point(lambda v: min(255, v * 12))
+    far = matte.point(lambda v: 255 if v == 0 else 0)
+    room = far.histogram()[255]              # the background away from the person, if there is enough of it
+    if room < 0.02 * w * h:
+        far = Image.new('L', (w, h), 255)
+    near = [ImageChops.multiply(far, d.point(lambda v: 255 if v >= 0.45 * dn else 0)) for d in doms]
+    cols = [sum(x) for x in zip(*(f.histogram(mask=m) for f, m in zip(frames, near)))] if frames else [0] * 768
+    n = sum(cols[256:512])
+    key = tuple(share(cols[i * 256:(i + 1) * 256], 0.5) for i in range(3)) if n else nominal
+    if n < (0.2 * room if room >= 0.02 * w * h else 0.05 * w * h) * len(frames) or dominance(key, c) < 80:
         log(f'   WARNING: hardly any {screen} left behind the animated avatar (did the model change the background?): '
             'parts of it may stay visible')
         key = nominal
     dk = dominance(key, c)
-    lo, hi, n = 0.12 * dk, 0.7 * dk, 33
-    alpha, color = [f'LUT_3D_SIZE {n}\n'], [f'LUT_3D_SIZE {n}\n']
+    back = [sum(x) for x in zip(*(d.histogram(mask=far) for d in doms))] if room >= 0.02 * w * h else []
+    lo, hi, k = 0.12 * dk, min(0.7 * dk, max(0.5 * dk, share(back, 0.05) if sum(back) else 0.7 * dk)), 33
+    alpha, color = [f'LUT_3D_SIZE {k}\n'], [f'LUT_3D_SIZE {k}\n']
 
     def despill(f):
         f = list(f)
         f[c] = min(f[c], max(v for i, v in enumerate(f) if i != c))
         return f
-    for b in range(n):                       # .cube: red changes fastest
-        for g in range(n):
-            for r in range(n):
-                p = (r * 255 / (n - 1), g * 255 / (n - 1), b * 255 / (n - 1))
+    for b in range(k):                       # .cube: red changes fastest
+        for g in range(k):
+            for r in range(k):
+                p = (r * 255 / (k - 1), g * 255 / (k - 1), b * 255 / (k - 1))
                 u = min(1.0, max(0.0, (dominance(p, c) - lo) / (hi - lo)))
                 a = 1 - u * u * (3 - 2 * u)
                 f = despill(p)
                 if a > 0:                    # an edge pixel is a * person + (1 - a) * screen: take the screen out
                     m = [min(255.0, max(0.0, (p[i] - (1 - a) * key[i]) / a)) for i in range(3)]
-                    w = min(1.0, a / 0.3)    # nearly transparent: too little left to unmix reliably
-                    f = despill([w * m[i] + (1 - w) * f[i] for i in range(3)])
+                    wt = min(1.0, a / 0.3)   # nearly transparent: too little left to unmix reliably
+                    f = despill([wt * m[i] + (1 - wt) * f[i] for i in range(3)])
                 alpha.append(f'{a:.4f} {a:.4f} {a:.4f}\n')
                 color.append(' '.join(f'{v / 255:.4f}' for v in f) + '\n')
     write_atomic(work / 'key_alpha.cube', ''.join(alpha))
     write_atomic(work / 'key_color.cube', ''.join(color))
-    log(f"   avatar background keyed out: {screen} screen, drawn as #{''.join(f'{v:02X}' for v in key)}")
-    return {'alpha': 'key_alpha.cube', 'color': 'key_color.cube'}
+    tmp = work / f'key_matte.{os.getpid()}.png'
+    matte.save(tmp)
+    tmp.replace(work / 'key_matte.png')
+    log(f"   avatar background keyed out: {screen} screen, drawn as #{''.join(f'{v:02X}' for v in key)}, "
+        f"transparent from {100 * hi / dk:.0f} % of its {screen}; nothing of it shows away from the person")
+    return {'alpha': 'key_alpha.cube', 'color': 'key_color.cube', 'matte': 'key_matte.png'}
 
 
 def cut_frames(times, nframes, limit, most=0):
@@ -2297,94 +2336,25 @@ def avatar_seed():
     return s
 
 
-GLANCE = {        # AVATAR_GLANCE: how clearly the person looks at the slide (eyes only was not followed)
-    '1': '{when}, they glance with their eyes towards {where}, where the slide is, look there for about a '
-         'second and then look straight back into the camera; the head turns only a little with the eyes.',
-    '2': '{when}, they turn their eyes and head towards {where}, where the slide is, look at it for a second or '
-         'two and then turn back to the camera.'}
-
-
-def glance_level():
-    """AVATAR_GLANCE -> '0' (no look at the slide), '1' (default) or '2' (clearer), see GLANCE."""
-    v = (E('AVATAR_GLANCE') or '1').strip()
-    if v not in ('0', *GLANCE):
-        die(f"AVATAR_GLANCE must be 0, 1 or 2, not {E('AVATAR_GLANCE')!r}")
-    return v
-
-
-def avatar_glance(marks, p, times=False, level='1'):
-    """What the prompt of avatar piece p adds where the narration names a component in it (marks: (time, box)
-    in the video): once, as it names the first one, the person looks towards the slide - towards the
-    component as seen from the corner of the avatar - and back into the camera, as clearly as level says
-    (GLANCE). Not right at the cut, where the piece starts (MiniMax H3: from the photo), and early enough to
-    be back at its end: from 0.8 s on, up to 1.5 s before the end. The moment as a time code if the prompt
-    can say when (times: MiniMax H3), else early on, about halfway through or towards the end of the piece
-    -> (sentence, short note for avatar.tsv), ('', '') if the piece names none."""
-    t0, t1 = p['frame'] / FPS, (p['frame'] + p['n']) / FPS
-    t, b = next(((t, b) for t, b in marks if t0 <= t < t1), (None, None))
-    if t is None:
-        return '', ''
-    h, pos = int(E('AVATAR_H', '320')), E('AVATAR_POS', 'br')
-    fx = W - 30 - h / 3 if pos[1:] == 'r' else 30 + h / 3      # the face, about (both workflows: 2:3)
-    fy = H - 0.55 * h if pos[:1] == 'b' else 30 + 0.45 * h
-    dx, dy = (b[0] + b[2]) / 2 - fx, (b[1] + b[3]) / 2 - fy
-    side = 'left' if dx < 0 else 'right'
-    if abs(dy) < 0.4 * abs(dx):
-        where = f'the {side} of the image'
-    elif abs(dx) < 0.4 * abs(dy):
-        where = f"the {'top' if dy < 0 else 'bottom'} of the image"
-    else:
-        where = f"the {'upper' if dy < 0 else 'lower'} {side} of the image"
-    u = min(max(t - t0, 0.8), max(0.8, t1 - t0 - 1.5))
-    r = u / max(1e-6, t1 - t0)
-    when = (f'At {int(u // 60):02d}:{u % 60:06.3f}' if times else
-            'Early on' if r < 0.3 else 'About halfway through' if r < 0.7 else 'Towards the end')
-    return GLANCE[level].format(when=when, where=where), f'{when[0].lower()}{when[1:]}: {where}'
-
-
-def with_glance(text, s):
-    """The prompt text with sentence s before what it says about the end of the clip or its audio (MiniMax H3),
-    else at its end."""
-    for mark in ('At the end', 'Audio:'):
-        i = text.find(mark)
-        if i >= 0:
-            return text[:i] + s + ' ' + text[i:]
-    return text.rstrip() + ' ' + s
-
-
 def make_avatar(look, items, narration, work, wfl):
     """ComfyUI animates the photo (look, see avatar_photo) with every piece of the narration; cached in WORK/avatar
     by workflow, photo and speech, so a changed slide only costs its own pieces -> the pieces with their video.
-    In a piece in which the narration names a component - where the laser dot circles it (dot_targets), in
-    every style, so that the style needs no new avatar - the person glances at the slide (AVATAR_GLANCE, see
-    avatar_glance). Every piece has a seed of its own (AVATAR_SEED, see avatar_seed)."""
+    Every piece has a seed of its own (AVATAR_SEED, see avatar_seed)."""
     wf, img, aud, wkey = wfl['wf'], wfl['img'], wfl['aud'], wfl['key']
     pieces = avatar_pieces(items, narration, wfl['profile'])
     d = work / 'avatar'
     d.mkdir(exist_ok=True)
     pkey = look['pkey']
-    level = glance_level()
-    marks = [(it['start'] + t, box) for it in items for t, box, *_ in dot_targets(it)] if level != '0' else []
-    glance = bool(marks)
-    if glance and not wfl['txt']:
-        log('   AVATAR_GLANCE: the workflow has no prompt to tell the avatar to glance at the slide '
-            '(give its node the title "digilector prompt")')
-        glance = False
     base = avatar_seed() if wfl['seeds'] else None
     for p in pieces:
-        p['glance'], p['look'] = avatar_glance(marks, p, wfl['profile']['times'], level) if glance else ('', '')
-        p['key'] = hsh(wkey, pkey, hashlib.sha1(p['pcm']).hexdigest(), *[p['glance']] * bool(p['glance']),
-                       *(['seed', base] if base is not None else []))
+        p['key'] = hsh(wkey, pkey, hashlib.sha1(p['pcm']).hexdigest(), *(['seed', base] if base is not None else []))
         p['seed'] = int(p['key'], 16) % 2_000_000_000 if base is not None else None   # room for seed + segment
         p['file'] = next((f for f in (d / (p['key'] + x) for x in VIDEO_EXT) if f.is_file()), None)
         if p['file']:
             os.utime(p['file'])      # in use: the housekeeping of the web UI keeps it
-    if glance:
-        log(f"   the avatar glances at the slide in {sum(1 for p in pieces if p['glance'])} of {len(pieces)} pieces, "
-            f'where the narration names a component')
     own = next((wf[n]['inputs'][k] for n, k in wfl['seeds']), '')        # AVATAR_SEED=workflow
-    (work / 'avatar.tsv').write_text('piece\tslide\tt_start\tt_end\tkey\tglance\tseed\n' + ''.join(
-        f"{i}\t{p['slide']}\t{p['frame'] / FPS:.2f}\t{(p['frame'] + p['n']) / FPS:.2f}\t{p['key']}\t{p['look']}\t"
+    (work / 'avatar.tsv').write_text('piece\tslide\tt_start\tt_end\tkey\tseed\n' + ''.join(
+        f"{i}\t{p['slide']}\t{p['frame'] / FPS:.2f}\t{(p['frame'] + p['n']) / FPS:.2f}\t{p['key']}\t"
         f"{own if p['seed'] is None else p['seed']}\n" for i, p in enumerate(pieces, 1)), encoding='utf-8')
     todo = [p for p in pieces if p['file'] is None]
     if not todo:
@@ -2404,9 +2374,6 @@ def make_avatar(look, items, narration, work, wfl):
                 job = json.loads(json.dumps(wf))
                 job[img]['inputs']['image'] = photo_name
                 job[aud]['inputs']['audio'] = comfy_upload(p['key'] + '.wav', wav_bytes(p['pcm']))
-                if p['glance']:
-                    n, k = wfl['txt']
-                    job[n]['inputs'][k] = with_glance(job[n]['inputs'][k], p['glance'])
                 for n, k in wfl['seeds'] if p['seed'] is not None else ():
                     job[n]['inputs'][k] = p['seed']
                 f = comfy_output(comfy_run(job, f"slide {p['slide']} at {clock(p['frame'] / FPS)}"), wf)
@@ -2429,12 +2396,7 @@ def avatar_track(pieces, work, venc, prof):
     half = max(0.0, seconds('AVATAR_FADE', 0.4)) * FPS / 2
     d = work / 'avatar_clips'
     d.mkdir(exist_ok=True)
-    wh = run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
-              '-of', 'csv=p=0', pieces[0]['file']]).strip().split('\n')[0].split(',')
-    try:
-        w, h = (int(v) // 2 * 2 for v in wh[:2])
-    except ValueError:
-        die(f"no video in {pieces[0]['file']}")
+    w, h = clip_size(pieces[0]['file'])
     starts = [p['frame'] + shift for p in pieces]       # frame of the video that shows a clip's first frame
     total = pieces[-1]['frame'] + pieces[-1]['n']
     fades, end = [None], 0                  # fades[i]: frames [a, b) of the video where clip i-1 fades into clip i
@@ -2557,7 +2519,6 @@ def run_deck():
         seconds('AVATAR_CHUNK', 0)
         seconds('AVATAR_FADE', 0)
         avatar_seed()
-        glance_level()
         look = avatar_photo(Path(E('AVATAR')).expanduser().resolve())
         log(f"   avatar: {workflow_path().name}" + (f" ({prof['name']})" if prof['name'] else ''))
         if look['screen']:
@@ -2812,10 +2773,14 @@ def run_deck():
         low = 0 if keyer else m          # a head without background stands on the bottom edge of the video
         pos = {'br': (f'W-w-{m}', f'H-h-{low}'), 'bl': (str(m), f'H-h-{low}'), 'tr': (f'W-w-{m}', str(m)),
                'tl': (str(m), str(m))}[E('AVATAR_POS', 'br')]
-        graph = f"[2:v]scale=-2:{E('AVATAR_H', '320')},setsar=1"
-        if keyer:                        # alpha and the colors without the screen, from the LUTs of avatar_keyer
-            graph += (f",format=gbrp,split[kc][km];[km]lut3d=file={keyer['alpha']},extractplanes=g[ka];"
-                      f"[kc]lut3d=file={keyer['color']}[kf];[kf][ka]alphamerge")
+        if keyer:                        # alpha (from the LUT, only where the person can be: the matte) and the colors
+            cmd += ['-loop', '1', '-framerate', FPS, '-i', keyer['matte']]     # without the screen, from avatar_keyer
+            nin = 4
+            graph = (f"[2:v]setsar=1,format=gbrp,split[kc][km];[km]lut3d=file={keyer['alpha']},extractplanes=g[ka];"
+                     f"[3:v]format=gray[mt];[ka][mt]blend=all_mode=multiply:shortest=1[kb];"
+                     f"[kc]lut3d=file={keyer['color']}[kf];[kf][kb]alphamerge,scale=-2:{E('AVATAR_H', '320')}")
+        else:
+            graph = f"[2:v]scale=-2:{E('AVATAR_H', '320')},setsar=1"
         graph += f'[av];[0:v][av]overlay=x={pos[0]}:y={pos[1]}:eof_action=pass'
     if subs == 'burn':
         sf = ("subtitles=filename=subs.srt:force_style='FontName=DejaVu Sans,FontSize=20,Outline=2,MarginV=30'")

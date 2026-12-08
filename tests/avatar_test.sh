@@ -4,9 +4,9 @@
 # half of the photo with another color for every prompt. Pieces, uploads, the order of the VRAM
 # releases, the position of every piece in the video, the cache, a clip shorter than its speech, the
 # checks of the workflow, ComfyUI errors, a cancel, the MiniMax H3 workflow, AVATAR_OFFSET, the pieces
-# fading into each other (AVATAR_FADE), a photo with a transparent background keyed out (AVATAR_KEY), a
-# glance at the slide where the narration names a component (AVATAR_GLANCE) and a seed of its own for
-# every piece (AVATAR_SEED).
+# fading into each other (AVATAR_FADE), a photo with a transparent background keyed out (AVATAR_KEY), also
+# where the model draws spots into the background, the prompts as the workflows have them and a seed of its
+# own for every piece (AVATAR_SEED).
 #   tests/avatar_test.sh [output_dir]
 # Ports: SPEECH_PORT (18290), COMFY_PORT (18288), COMFY_PORT2 (18289, started by digilector itself),
 # FREE_PORT (18299, must stay unused).
@@ -206,16 +206,17 @@ bad = [f'frame {s}: {q}' for s, q in seqs if not re.fullmatch(want, q)]
 print(not bad and len(seqs) > 0 or bad or 'no cut between two colors')
 EOF
 }
-# keyed FACE SCREEN: True if demo.mp4 shows the cut-out photo (cutout*.png: a face of color FACE, as
-# R,G,B, on a transparent background) keyed out: ComfyUI got it in front of the color of SCREEN (green or
-# blue), and in the middle of every piece the video shows the slide where the photo was transparent (as
-# in the slide clips, which have no avatar), the face, and the color of the piece in the lower half down
-# to the bottom edge of the video (the slide for a piece of the color of the screen)
+# keyed FACE SCREEN [DIR]: True if demo.mp4 shows the cut-out photo (cutout*.png: a face of color FACE, as
+# R,G,B, on a transparent background) keyed out: ComfyUI (the fake one in DIR, default fake_comfy) got it in
+# front of the color of SCREEN (green or blue), and in the middle of every piece the video shows the slide
+# where the photo was transparent (as in the slide clips, which have no avatar) - in the top corners, where
+# FAKE_COMFY_SPOTS draws its spots, too -, the face, and the color of the piece in the lower half down to the
+# bottom edge of the video (the slide for a piece of the color of the screen)
 keyed() {
-  python3 - "$LOG" "$1" "$2" <<'EOF'
+  python3 - "$LOG" "$1" "$2" "${3:-fake_comfy}" <<'EOF'
 import json, subprocess, sys
 from PIL import Image
-log, face, screen = sys.argv[1], tuple(int(v) for v in sys.argv[2].split(',')), sys.argv[3]
+log, face, screen, fake = sys.argv[1], tuple(int(v) for v in sys.argv[2].split(',')), sys.argv[3], sys.argv[4]
 runs = [x['payload'] for x in map(json.loads, open(log, encoding='utf-8')) if x['method'] == 'EXEC']
 col, img = {x['audio']: x['color'] for x in runs}, {x['audio']: x['image'] for x in runs}
 rgb = {'FF0000': (255, 0, 0), '00FF00': (0, 255, 0), '0000FF': (0, 0, 255), 'FFFF00': (255, 255, 0),
@@ -223,7 +224,7 @@ rgb = {'FF0000': (255, 0, 0), '00FF00': (0, 255, 0), '0000FF': (0, 0, 255), 'FFF
 key = {'green': '00FF00', 'blue': '0000FF'}[screen]
 rows = [r.split('\t') for r in open('demo_digilector/avatar.tsv', encoding='utf-8').read().splitlines()[1:]]
 bad = []
-with Image.open('fake_comfy/input/digilector/' + img[rows[0][4] + '.wav']) as up:
+with Image.open(f'{fake}/input/digilector/' + img[rows[0][4] + '.wav']) as up:
     seen = (up.mode, up.getpixel((5, 5)), up.getpixel((200, 140)))
 if seen != ('RGB', rgb[key], face):
     bad.append(f'photo for ComfyUI: {seen}')
@@ -255,9 +256,10 @@ for piece, slide, t0, t1, k, *_ in rows:
         continue
     # the avatar (240x320) stands on the bottom edge, 30 px from the right: x 1010, y 400; the face at
     # 62..178 x 19..160 of it, the color of the piece from y 160 of it (560 in the video) down
-    hole, behind = mean(fr, 1015, 405, 30, 30), mean(ref, 1015, 405, 30, 30)
-    if far(hole, behind, 12):
-        bad.append(f'piece {piece}: {hole} where the photo is transparent, the slide {behind}')
+    for x in (1015, 1215):
+        hole, behind = mean(fr, x, 405, 30, 30), mean(ref, x, 405, 30, 30)
+        if far(hole, behind, 12):
+            bad.append(f'piece {piece}: {hole} at x {x} where the photo is transparent, the slide {behind}')
     if far(mean(fr, 1120, 480, 20, 20), face, 20):
         bad.append(f'piece {piece}: face {mean(fr, 1120, 480, 20, 20)}')
     low, behind, c = mean(fr, 1080, 700, 100, 20), mean(ref, 1080, 700, 100, 20), col.get(k + '.wav')
@@ -269,43 +271,6 @@ print(not bad and len(rows) > 0 or bad)
 EOF
 }
 
-# glances WF NODE INPUT [times]: True if every piece animated since MARK got the prompt of the workflow WF
-# (the text in input INPUT of its node NODE) with one glance at the slide added exactly when the narration
-# names a component during the piece (t_named of demo_digilector/dot.tsv, a run with the laser dot) - before
-# what the prompt says about the end of the clip, else at its end; towards the left, where the slide is as
-# seen from the avatar in the bottom right corner; with times at the moment the piece names the first one
-# (a time code from the start of the piece, at least 0.8 s after it and 1.5 s before its end) - and
-# avatar.tsv notes it; pieces with a glance and without
-glances() {
-  python3 - "$LOG" "$MARK" "$@" <<'EOF'
-import json, re, sys
-log, mark, wf, node, inp, *times = sys.argv[1:]
-c = [json.loads(line) for line in open(log, encoding='utf-8').read().splitlines()[int(mark):]]
-texts = {x['payload']['audio']: x['payload']['texts'].get(node) for x in c if x['path'] == '/prompt'}
-orig = json.load(open(wf, encoding='utf-8'))[node]['inputs'][inp]
-rows = [r.split('\t') for r in open('demo_digilector/avatar.tsv', encoding='utf-8').read().splitlines()[1:]]
-dot = [r.split('\t') for r in open('demo_digilector/dot.tsv', encoding='utf-8').read().splitlines()[1:]]
-marks = [float(r[1]) for r in dot]
-glance = re.compile(r'(At (\d\d):(\d\d\.\d\d\d)|Early on|About halfway through|Towards the end), they glance '
-                    r'with their eyes towards the (upper |lower )?left of the image, where the slide is, look there '
-                    r'for about a second and then look straight back into the camera; the head turns only a little '
-                    r'with the eyes\.')
-bad, n = [], 0
-for piece, slide, t0, t1, key, note, seed in rows:
-    want = [t for t in marks if float(t0) <= t < float(t1)]
-    text = texts.get(f'digilector/{key}.wav')
-    m = glance.search(text or '')
-    if m and bool(times) != bool(m.group(2)) or m and times and want and abs(int(m.group(2)) * 60 + float(
-            m.group(3)) - min(max(want[0] - float(t0), 0.8), max(0.8, float(t1) - float(t0) - 1.5))) > 0.011:
-        bad.append(f'piece {piece} ({t0}-{t1} s): the moment {m.group(1)!r}, named at {want}')
-    i = orig.find('At the end')
-    exp = orig if not m else orig[:i] + m.group() + ' ' + orig[i:] if i >= 0 else orig.rstrip() + ' ' + m.group()
-    if text != exp or bool(m) != bool(want) or bool(note) != bool(want):
-        bad.append(f'piece {piece} ({t0}-{t1} s): named at {want}, avatar.tsv {note!r}, prompt {text!r}')
-    n += bool(want)
-print(not bad and 0 < n < len(rows) or bad or f'{n} of {len(rows)} pieces with a glance')
-EOF
-}
 
 echo "== 1 photo avatar, workflow comfyui/avatar_longcat.json"
 dl run1 TTS_RELEASE=1
@@ -588,6 +553,11 @@ has "16 animated in front of a green screen" \
 has "16 the green keyed out again" "avatar background keyed out: green screen, drawn as #" run30.log
 expect "16 the face on the slides, on the bottom edge, the green keyed out" True "$(keyed 190,140,110 green)"
 hasnt "16 no warning" "WARNING" run30.log
+dl run30b AVATAR=cutout.png AVATAR_SEED=5 "$(comfy_server FAKE_COMFY_SPOTS=1)" COMFY_URL="http://127.0.0.1:$CP2"
+expect "16 digilector run, the model draws spots into the background" 0 "$RC"
+expect "16 the spots away from the person do not show, the face and the bottom edge do" True \
+  "$(keyed 190,140,110 green fake_comfy2)"
+hasnt "16 no warning about the spots" "WARNING" run30b.log
 dl run31 AVATAR=cutout.png COMFY_URL="http://127.0.0.1:$NP"
 expect "16 from the cache: no request, keyed out again" "0 True" "$(q 'len(c)') $(keyed 190,140,110 green)"
 dl run32 AVATAR=cutout_green.png
@@ -602,33 +572,19 @@ hasnt "16 AVATAR_KEY=off: nothing keyed out" "keyed out" run33.log
 dl run34 AVATAR=cutout.png AVATAR_KEY=pink
 has "16 unknown value" "AVATAR_KEY must be auto, green, blue or off, not 'pink'" run34.log
 
-echo "== 17 the narration names a component: the avatar glances at the slide (AVATAR_GLANCE)"
+echo "== 17 the prompts as the workflows have them, also where the narration names a component"
 dl run35 AVATAR=photo11.png STYLE=dot
 expect "17 digilector run" 0 "$RC"
-has "17 noted in the log" "the avatar glances at the slide in" run35.log
-expect "17 LongCat: at the end of the prompt, in exactly the pieces that name a component" True \
-  "$(glances "$WF" 3 text)"
-cp demo_digilector/avatar.tsv glance1.tsv
-dl run36 AVATAR=photo11.png STYLE=dot AVATAR_GLANCE=0
-expect "17 AVATAR_GLANCE=0: the pieces with a glance animated again without it, the others from the cache" True \
-  "$(q 'len(prompts) == sum(1 for r in open("glance1.tsv").read().splitlines()[1:] if r.split("\t")[5]) > 0
-        and not any("glance" in t for x in prompts for t in x["payload"]["texts"].values())
-        and not any(r[5] for r in rows)')"
-dl run37 AVATAR=photo11.png STYLE=box COMFY_URL="http://127.0.0.1:$NP"
-expect "17 another style: the same glances, every piece from the cache" "0 True" \
-  "$(q 'len(c)') $(cmp -s glance1.tsv demo_digilector/avatar.tsv && echo True)"
-dl run38 AVATAR=photo11.png AVATAR_GLANCE=2
-expect "17 AVATAR_GLANCE=2: the pieces with a glance animated again, with a clearer look, eyes and head" True \
-  "$(q 'len(prompts) == sum(1 for r in open("glance1.tsv").read().splitlines()[1:] if r.split("\t")[5]) > 0
-        and all("they turn their eyes and head towards the" in x["payload"]["texts"]["3"] for x in prompts)')"
-dl run38b AVATAR=photo11.png AVATAR_GLANCE=yes
-expect "17 neither 0, 1 nor 2: before the first stage" "1 True" \
-  "$((RC != 0)) $(grep -qF "AVATAR_GLANCE must be 0, 1 or 2, not 'yes'" run38b.log \
-  && ! grep -q 'reading PPTX' run38b.log && echo True)"
+expect "17 LongCat: every piece with the prompt of the workflow" True \
+  "$(q 'len(prompts) == len(rows) > 1 and all(x["payload"]["texts"]["3"] == json.load(open("'"$WF"'"))["3"]["inputs"]["text"]
+        for x in prompts)')"
+dl run36 AVATAR=photo11.png STYLE=box COMFY_URL="http://127.0.0.1:$NP"
+expect "17 another style: every piece from the cache" 0 "$(q 'len(c)')"
 dl run39 AVATAR=photo12.png STYLE=dot AVATAR_WORKFLOW=h3
 expect "17 MiniMax H3 digilector run" 0 "$RC"
-expect "17 MiniMax H3: before what the prompt says about the end of the clip, at the moment as a time code" True \
-  "$(glances "$WF3" 9 prompt times)"
+expect "17 MiniMax H3: every piece with the prompt of the workflow" True \
+  "$(q 'len(prompts) == len(rows) > 1 and all(x["payload"]["texts"]["9"] == json.load(open("'"$WF3"'"))["9"]["inputs"]["prompt"]
+        for x in prompts)')"
 expect "17 MiniMax H3: every piece its own noise seed" True \
   "$(q 'len({x["payload"]["seeds"]["12"] for x in prompts} - {42}) == len(prompts) == len(rows) > 1')"
 
@@ -636,20 +592,20 @@ echo "== 18 every piece a seed of its own (AVATAR_SEED)"
 dl run40 AVATAR=photo13.png
 expect "18 digilector run" 0 "$RC"
 expect "18 every piece its own seed, as avatar.tsv lists it, not the one of the workflow (42)" True \
-  "$(q 'len(prompts) == len(rows) > 1 and [x["payload"]["seeds"] for x in prompts] == [{"9": int(r[6])} for r in rows]
-        and len({r[6] for r in rows} - {"42"}) == len(rows)')"
+  "$(q 'len(prompts) == len(rows) > 1 and [x["payload"]["seeds"] for x in prompts] == [{"9": int(r[5])} for r in rows]
+        and len({r[5] for r in rows} - {"42"}) == len(rows)')"
 cp demo_digilector/avatar.tsv seed1.tsv
 dl run41 AVATAR=photo13.png COMFY_URL="http://127.0.0.1:$NP"
 expect "18 the same again: every piece from the cache, the same seeds" "0 True" \
   "$(q 'len(c)') $(cmp -s seed1.tsv demo_digilector/avatar.tsv && echo True)"
 dl run42 AVATAR=photo13.png AVATAR_SEED=7
 expect "18 AVATAR_SEED=7: another take of every piece, every one with another seed" True \
-  "$(q 'len(prompts) == len(rows) > 1 and not {r[6] for r in rows} & {r.split("\t")[6]
+  "$(q 'len(prompts) == len(rows) > 1 and not {r[5] for r in rows} & {r.split("\t")[5]
         for r in open("seed1.tsv").read().splitlines()[1:]}')"
 dl run43 AVATAR=photo13.png AVATAR_SEED=workflow
 expect "18 AVATAR_SEED=workflow: every piece with the seed of the workflow" True \
   "$(q 'len(prompts) == len(rows) > 1 and all(x["payload"]["seeds"] == {"9": 42} for x in prompts)
-        and {r[6] for r in rows} == {"42"}')"
+        and {r[5] for r in rows} == {"42"}')"
 dl run44 AVATAR=photo13.png AVATAR_SEED=often
 expect "18 neither a number nor workflow: before the first stage" "1 True" \
   "$((RC != 0)) $(grep -qF "AVATAR_SEED must be a number or workflow, not 'often'" run44.log \

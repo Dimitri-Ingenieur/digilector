@@ -39,8 +39,7 @@ your own machine and only talks to services on localhost or your LAN.
   quarter (in whole words), a short one whole, and then rests on its left, beside the text. Otherwise it
   stands still, across slide changes too. Every loop is drawn by hand: a little tilted, wider or narrower,
   ending a little short of its start or past it – never twice the same. No tremor, no jumps, no resting
-  corner; it appears with its first loop. What it circled, how and when: `dot.tsv` in the work folder. A
-  [photo avatar](#avatar-optional) glances briefly at the slide where a component is named.
+  corner; it appears with its first loop. What it circled, how and when: `dot.tsv` in the work folder.
 - **Manual control:** markers in the speaker text override the automatic matching.
 - **Exact sync:** sentence-level TTS, frame-accurate audio/video, subtitles (SRT + MP4 track),
   loudness normalization.
@@ -267,8 +266,7 @@ All options are environment variables (full list in the header of `digilector.py
 | `AVATAR_CHUNK` | `120`, H3: `14` | longest piece of speech per ComfyUI job in seconds; one piece per slide, longer slides are cut in a pause; at most 15 with H3 |
 | `AVATAR_OFFSET` | `0` | show the avatar this many seconds later than the speech (negative: earlier); default: as in the video the workflow saves (H3: its `audio_offset_frames`) |
 | `AVATAR_FADE` | `0.4` | where one piece ends and the next begins, the one fades into the other within this many seconds, in the pause there; `0`: hard cut |
-| `AVATAR_KEY` | `auto` | a photo with a transparent background is animated in front of a green screen (blue if the person shows green) that is keyed out again: `auto`, `green`, `blue`, `off` (the photo as it is) |
-| `AVATAR_GLANCE` | `1` | in a piece in which the narration names a component (where the laser dot circles it, in every style), the prompt asks the person to look towards it once: `1` with the eyes, the head turning a little, for about a second; `2` clearer, eyes and head, a second or two; `0`: the prompts as they are |
+| `AVATAR_KEY` | `auto` | a photo with a transparent background is animated in front of a green screen (blue if the person shows green) that is keyed out again – away from the person nothing of the background shows: `auto`, `green`, `blue`, `off` (the photo as it is) |
 | `AVATAR_SEED` | – | every piece is animated with a seed of its own, from its speech and the photo; a number: another take of every piece; `workflow`: the seed saved in the workflow for all pieces |
 | `COMFY_RELEASE` | `1` | unload ComfyUI's models afterwards; `0` keeps them loaded |
 | `DEBUG` / `STOP_AFTER` | `0` / – | debug images / stop after `extract`, `map` or `tts` |
@@ -319,16 +317,12 @@ that the cut edge is the one of the video. `AVATAR_KEY=green` or `blue` chooses 
 sends the photo as it is. A JPG, or a PNG without transparency, keeps its background: a rectangle in
 the corner, as before.
 
-**A glance at the slide:** the prompt of every piece in which the narration names a component – where
-the laser dot circles it, in every style, so that another style needs no new avatar – gets one more
-sentence: once, as the first one is named, the person glances towards the slide – towards the component
-as seen from the corner of the avatar – with the eyes, the head turning only a little, looks there for
-about a second and straight back into the camera. MiniMax H3 gets the moment as a time code (its prompts
-know them; not in the first 0.8 s, where a piece starts from the photo, and 1.5 s before its end at the
-latest), other models only early on, about halfway through or towards the end of the piece. How
-closely it is followed is up to the model: `AVATAR_GLANCE=2` asks for a clearer look with eyes and head,
-`0` leaves the prompts as they are (asked for the eyes alone, the models did not look at all).
-`avatar.tsv` in the work folder lists the pieces with a glance; a change only animates those again.
+What a model draws into the screen – a spot, a shadow, a change of light, as MiniMax H3 does now and
+then – does not show away from the person: digilector takes where the person is from the first frame
+of the pieces, where the model starts from the photo, and adds what is joined to it later on (the head
+turned, a hand); only around that, with a margin of about a twentieth of the height, anything of the
+clip shows. How dark the model drew the screen in places it learns from the background itself, so
+that darker parts of it go as well. `key_matte.png` in the work folder shows where the person can be.
 
 **Every piece a take of its own:** the workflows come with a fixed seed (42), so every piece would start
 from the same noise and with the same movements. digilector gives every piece a seed of its own, derived
@@ -490,9 +484,7 @@ web interface:
   the ones titled "digilector image" and "digilector audio";
 - it ends with a "Save Video" (or "Video Combine") node, if there are several the one titled
   "digilector video";
-- the glance at the slide (`AVATAR_GLANCE`) goes into the text of its prompt: the node titled
-  "digilector prompt", else the only node with a `prompt` text, else the text encoder of the positive
-  prompt; the seed of the piece (`AVATAR_SEED`) into every input `seed` and `noise_seed`;
+- the seed of the piece (`AVATAR_SEED`) goes into every input `seed` and `noise_seed`;
 - the video is as long as the audio: a longer one is cut, for a shorter one the last frame is held
   and digilector warns;
 - models that drift over long clips need shorter pieces, e.g. `AVATAR_CHUNK=60` for InfiniteTalk.
@@ -513,8 +505,9 @@ disappears when it ends.
 - The photo avatar starts every piece from the photo again. digilector cuts in pauses and fades the
   pieces into each other there, and with MiniMax H3 every piece ends in the pose of the photo; a head
   that has moved far from the photo by the end of a LongCat piece shows both poses during the fade.
-- Keying a transparent photo out again needs a background of one color in the animated clip: if the
-  model changes it (light, shadows), digilector warns and parts of it may stay visible.
+- Keying a transparent photo out again needs a background of one color in the animated clip. What
+  the model draws away from the person is left out; a shadow or a spot right beside the person can
+  stay visible, and if the model changes the whole background, digilector warns.
 
 ## Troubleshooting
 
