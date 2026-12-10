@@ -29,8 +29,11 @@ your own machine and only talks to services on localhost or your LAN.
 - **Knows what you are talking about:** a local LLM (any OpenAI-compatible server such as vLLM or
   llama.cpp's `llama-server`) maps every sentence to a slide element, optionally looking at the
   slide image. Without an LLM, keyword matching takes over.
-- **Precise geometry:** single bullets (also when they wrap), table rows, pictures, charts, equations
-  and shapes inside (scaled) groups – taken from the rendered page, not guessed.
+- **Precise geometry:** single bullets (also when they wrap or run out of their text box), table rows,
+  pictures, charts, equations and shapes inside (scaled) groups – taken from the rendered page, not
+  guessed. Text the PDF has only as a picture (a text box with an equation in it, which LibreOffice
+  shows as PowerPoint's picture of it) is found in the slide image; what runs off the slide is not
+  highlighted.
 - **Highlight styles:** box, spotlight, moving laser dot, box + dot, or spotlight + dot. The laser dot
   draws one calm path through the whole video: when the narration names a component, it moves there and
   circles it once – in a schema or chart the labeled part the sentence names (a shape of a group, or text

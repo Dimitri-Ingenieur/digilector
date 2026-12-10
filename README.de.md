@@ -30,8 +30,11 @@ localhost oder im LAN.
 - **Weiß, worüber du sprichst:** Ein lokales LLM (jeder OpenAI-kompatible Server wie vLLM oder
   `llama-server` aus llama.cpp) ordnet jeden Satz einem Folienelement zu, auf Wunsch mit Blick auf
   das Folienbild. Ohne LLM übernimmt ein Stichwortabgleich.
-- **Genaue Geometrie:** einzelne Aufzählungspunkte (auch mehrzeilig), Tabellenzeilen, Bilder,
-  Diagramme, Formeln und Formen in (skalierten) Gruppen – aus der gerenderten Seite, nicht geschätzt.
+- **Genaue Geometrie:** einzelne Aufzählungspunkte (auch mehrzeilig oder über ihr Textfeld hinaus),
+  Tabellenzeilen, Bilder, Diagramme, Formeln und Formen in (skalierten) Gruppen – aus der gerenderten
+  Seite, nicht geschätzt. Text, den das PDF nur als Bild hat (ein Textfeld mit einer Formel darin, das
+  LibreOffice als PowerPoints Bild davon zeigt), wird im Folienbild gefunden; was über die Folie
+  hinausläuft, wird nicht markiert.
 - **Markierungsstile:** Kasten, Spotlight, wandernder Laserpunkt, Kasten + Punkt oder Spotlight + Punkt.
   Der Laserpunkt zieht eine ruhige Bahn durch das ganze Video: Nennt der Sprechertext eine Komponente,
   fährt er hin und umkreist sie einmal – in einem Schema oder Diagramm die beschriftete Stelle, die der Satz

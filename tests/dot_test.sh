@@ -8,7 +8,8 @@
 # whole), an entry of a list only at its start - a long one about its first quarter - and rests on its left;
 # every loop by hand and a little different, it stands still in between (no tremor, no corner), keeps its
 # place across slide changes, never jumps and never kinks. Then the planning on its own: moves that do not
-# fit; and what of a text it circles.
+# fit; what of a text it circles; and where the text of an element is - text that runs out of its box, off
+# the slide, a text box with an equation that the PDF has only as a picture, a line shared with other text.
 #   tests/dot_test.sh [output_dir]
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -450,6 +451,110 @@ expect "4 a bullet at its start, also on a picture behind all; a box of a schema
   "$(grep '^circled whole' text.txt)"
 expect "4 no time to circle an entry: the dot goes to its left all the same" \
   "no time to circle it: only the way, to its left ['loop', 'way', 'loop'] True" "$(grep '^no time' text.txt)"
+
+echo "== 5 where the text of an element is"
+python3 - <<'EOF' || exit 1
+import subprocess
+from PIL import Image, ImageDraw, ImageFont
+from pptx import Presentation
+from pptx.enum.text import MSO_AUTO_SIZE
+from pptx.oxml import parse_xml
+from pptx.util import Inches, Pt
+prs = Presentation()
+prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+s = prs.slides.add_slide(prs.slide_layouts[6])
+tf = s.shapes.add_textbox(Inches(1), Inches(3.5), Inches(8), Inches(1)).text_frame
+tf.word_wrap, tf.auto_size = True, MSO_AUTO_SIZE.NONE
+for i, t in enumerate(('Erster Punkt im Kasten', 'Zweiter Punkt, schon darunter', 'Dritter Punkt mit Text',
+                       'Vierter Punkt', 'Fünfter Punkt', 'Sechster Punkt', 'Siebter Punkt',
+                       'Achter Punkt am unteren Rand', 'Neunter Punkt unter der Folie')):
+    para = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+    para.text = t
+    para.runs[0].font.size = Pt(28)
+s.notes_slide.notes_text_frame.text = 'Ein Kasten, aus dem der Text herausläuft.'
+# a text box with an equation as PowerPoint keeps it: the text in mc:Choice, a picture of it in mc:Fallback,
+# which LibreOffice shows - three paragraphs: two lines, one line, two lines
+s = prs.slides.add_slide(prs.slide_layouts[6])
+img = Image.new('RGBA', (1200, 500), (0, 0, 0, 0))
+d = ImageDraw.Draw(img)
+fnt = ImageFont.truetype(subprocess.run(['fc-match', '-f', '%{file}', 'DejaVu Sans'], capture_output=True,
+                                        text=True).stdout, 40)
+for y, t in ((20, 'Erster Absatz, der über'), (70, 'zwei Zeilen geht'), (190, 'Zweiter Absatz → kurz'),
+             (310, 'Dritter Absatz, auch'), (360, 'mit zwei Zeilen')):
+    d.text((20, y), t, fill=(20, 20, 20, 255), font=fnt)
+img.save('absatz.png')
+x, y, cx, cy = Inches(1), Inches(2), Inches(6), Inches(2.5)
+pic = s.shapes.add_picture('absatz.png', x, y, cx, cy)
+rid = pic._element.xpath('.//a:blip/@r:embed')[0]
+pic._element.getparent().remove(pic._element)
+box = (f'<p:nvSpPr><p:cNvPr id="40" name="TextBox 39"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>'
+       f'<a:off x="{x}" y="{y}"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>')
+pars = ('<a:p><a:r><a:rPr lang="de-DE" sz="2000"/><a:t>Erster Absatz, der über zwei Zeilen geht</a:t></a:r></a:p>'
+        '<a:p><a:r><a:rPr lang="de-DE" sz="2000"/><a:t>Zweiter Absatz </a:t></a:r><a14:m><m:oMath><m:r>'
+        '<m:t>→</m:t></m:r></m:oMath></a14:m><a:r><a:rPr lang="de-DE" sz="2000"/><a:t> kurz</a:t></a:r></a:p>'
+        '<a:p><a:r><a:rPr lang="de-DE" sz="2000"/><a:t>Dritter Absatz, auch mit zwei Zeilen</a:t></a:r></a:p>')
+s.shapes._spTree.append(parse_xml(
+    '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+    '<mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">'
+    f'<p:sp>{box}<a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>{pars}</p:txBody></p:sp>'
+    f'</mc:Choice><mc:Fallback><p:sp>{box}<a:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/>'
+    '</a:stretch></a:blipFill></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="de-DE"><a:noFill/>'
+    '</a:rPr><a:t> </a:t></a:r></a:p></p:txBody></p:sp></mc:Fallback></mc:AlternateContent>'))
+s.notes_slide.notes_text_frame.text = 'Ein Text mit einer Formel, als Bild.'
+prs.save('text.pptx')
+EOF
+W=1280 H=720 FPS=25 TTS=dummy MAP=lexical STOP_AFTER=map python3 "$ROOT/digilector.py" text.pptx -o text.mp4 \
+  > run5.log 2>&1
+expect "5 digilector run" 0 "$?"
+python3 - "$ROOT/digilector.py" > text5.txt 2>&1 <<'EOF'
+import glob, importlib.util, json, os, re, sys
+os.environ.update(W='1280', H='720', FPS='25')
+spec = importlib.util.spec_from_file_location('dl', sys.argv[1])
+dl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dl)
+els = [s['elements'] for s in json.load(open('text_digilector/elements.json'))]
+html = open(glob.glob('text_digilector/bbox_*.html')[0]).read()
+pdf = {}                                      # the lines of slide 1 as the PDF has them (pixels: 4/3 per point)
+for ln in re.findall(r'<line[^>]*>.*?</line>', html.split('<page')[1], re.S):
+    ws = re.findall(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]*)</word>', ln)
+    pdf[' '.join(w[4] for w in ws)] = [float(ws[0][0]) * 4 / 3, float(ws[0][1]) * 4 / 3,
+                                         float(ws[-1][2]) * 4 / 3, float(ws[-1][3]) * 4 / 3]
+
+
+def near(a, b, tol=4):
+    return all(abs(u - v) <= tol for u, v in zip(a, b))
+
+
+print('overflow', [e['text'] for e in els[0]] == ['Erster Punkt im Kasten', 'Zweiter Punkt, schon darunter',
+      'Dritter Punkt mit Text', 'Vierter Punkt', 'Fünfter Punkt', 'Sechster Punkt', 'Siebter Punkt',
+      'Achter Punkt am unteren Rand'], all(near(e['box'], pdf[e['text']]) for e in els[0]))
+ys = [(192 + 0.48 * a, 192 + 0.48 * b) for a, b in ((20, 115), (190, 235), (310, 405))]
+print('picture', [e['text'] for e in els[1]] == ['Erster Absatz, der über zwei Zeilen geht', 'Zweiter Absatz → kurz',
+      'Dritter Absatz, auch mit zwei Zeilen'], all(abs(e['box'][1] - a) <= 6 and abs(e['box'][3] - b) <= 6
+                                                  and 96 <= e['box'][0] <= 110 for e, (a, b) in zip(els[1], ys)))
+
+
+def line(t, y, *ws):                          # a text line of the PDF, 40 px high: words (text, x0, x1)
+    return {'n': dl.norm(t), 'b': [ws[0][1], y, ws[-1][2], y + 40], 'w': [[a, y, b, y + 40, w] for w, a, b in ws]}
+
+
+print('shared line', dl.match_units(['Dürfen wir dann noch darauf verzichten?'], [
+    line('Dürfen wir dann noch darauf', 100, ('Dürfen', 100, 200), ('darauf', 500, 600)),
+    line('Hochschule verzichten?', 140, ('Hochschule', 20, 180), ('verzichten?', 220, 380))]))
+print('not found', dl.fill_gaps([[100, 100, 600, 140], None, [100, 200, 500, 240]], [80, 90, 1200, 400]))
+EOF
+expect "5 text that runs out of its box: found where the PDF has it, what runs off the slide left out" \
+  "overflow True True" "$(grep '^overflow' text5.txt || cat text5.txt)"
+expect "5 a text the PDF has only as a picture: its paragraphs where the slide shows their lines" "picture True True" \
+  "$(grep '^picture' text5.txt)"
+expect "5 a line with other text beside it: only the words of the paragraph" \
+  "shared line [[100, 100, 600, 180]]" "$(grep '^shared line' text5.txt)"
+expect "5 a paragraph not found between two found: as wide as their text, a line high" \
+  "not found [[100, 100, 600, 140], [100, 140, 600, 200], [100, 200, 500, 240]]" "$(grep '^not found' text5.txt)"
 
 if [ "$FAILED" -gt 0 ]; then
   echo "$FAILED checks failed, logs in $OUT"

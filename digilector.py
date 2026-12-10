@@ -176,7 +176,7 @@ def fhash(p):
 
 
 def norm(s):
-    return re.sub(r'[\W_]+', '', s.lower())
+    return re.sub(r'[\W_]+', '', unicodedata.normalize('NFKC', s).lower())    # NFKC: ligatures as letters
 
 
 def ubox(bs):
@@ -509,35 +509,42 @@ def render_pngs(pdf, work, sw, sh):
 # ---------------------------------------------------------------- elements + geometry
 
 def match_units(units, lines):
-    """Assign rendered PDF text lines to the paragraphs/rows of a shape."""
+    """Assign rendered PDF text lines to the paragraphs/rows of a shape, in order. A line that holds other text as
+    well - a footer or another column at the same height - counts with the words at its start or end that go on
+    with the paragraph just where it stands."""
     U = [norm(u) for u in units]
     got = [[] for _ in U]
     if not U:
         return []
     k, rem = 0, U[0]
-    for ln in lines:
-        l = ln['n']
-        if len(l) < 2:
-            continue
-        placed = False
+
+    def place(l, box, cuts=4, strict=False):
+        nonlocal k, rem
         for kk in range(k, min(k + 3, len(U))):
             tgt = rem if kk == k else U[kk]
-            for cut in range(4):
+            for cut in range(cuts):
                 frag = l[cut:]
                 if len(frag) < 2:
                     break
                 pos = tgt.find(frag)
-                if pos >= 0 and (kk == k or pos <= 3):
+                if pos >= 0 and (kk == k and not strict or pos <= 3):
                     if kk != k:
                         k, rem = kk, U[kk]
                         pos = rem.find(frag)
                     rem = rem[pos + len(frag):]
-                    got[k].append(ln['b'])
-                    placed = True
-                    break
-            if placed:
-                break
-        if not placed and len(l) >= 4:
+                    got[k].append(box)
+                    return True
+        return False
+    for ln in lines:
+        l = ln['n']
+        if len(l) < 2 or place(l, ln['b']):
+            continue
+        ws = ln.get('w') or []
+        runs = sorted([ws[j:] for j in range(1, len(ws))] + [ws[:j] for j in range(1, len(ws))], key=len, reverse=True)
+        if any(len(norm(' '.join(w[4] for w in r))) >= 4 and place(norm(' '.join(w[4] for w in r)), ubox(r), 1, True)
+               for r in runs):
+            continue
+        if len(l) >= 4:
             for kk, u in enumerate(U):
                 if l in u:
                     got[kk].append(ln['b'])
@@ -546,23 +553,44 @@ def match_units(units, lines):
 
 
 def fill_gaps(m, bx):
-    """Place paragraphs without matched lines between their neighbours."""
+    """Place paragraphs without matched lines between their neighbours, as wide as the text found and at least a
+    line high (the lowest paragraph found)."""
     if not any(m):
         n = len(m)
         hh = (bx[3] - bx[1]) / max(1, n)
         return [[bx[0], bx[1] + i * hh, bx[2], bx[1] + (i + 1) * hh] for i in range(n)]
-    out = list(m)
+    out, found = list(m), [b for b in m if b]
+    x0, x1, line = min(b[0] for b in found), max(b[2] for b in found), min(b[3] - b[1] for b in found)
     for i, b in enumerate(out):
         if b is None:
             top = next((out[j][3] for j in range(i - 1, -1, -1) if out[j]), bx[1])
             bot = next((m[j][1] for j in range(i + 1, len(m)) if m[j]), bx[3])
-            if bot - top < 8:
-                bot = top + 24
-            out[i] = [bx[0], top, bx[2], bot]
+            if bot - top < line:
+                bot = top + line
+            out[i] = [x0, top, x1, bot]
     return out
 
 
-def build_elements(sl, g, plines):
+def build_elements(sl, g, plines, png=None):
+    """The elements of a slide that a sentence can point at, with their boxes from the rendered PDF (its text lines
+    plines; where the PDF has no text of a shape, the rendered slide png shows where it is: place_unseen)."""
+    def overflow(cand, bx, y):
+        """Text that runs out of its shape below (taller than the shape, the slide shows it all): the lines below y
+        in the column of the shape's lines cand - starting where they start -, one after another without a gap."""
+        if not cand:
+            return []
+        lefts = [ln['b'][0] for ln in cand]
+        step = 2 * sorted(ln['b'][3] - ln['b'][1] for ln in cand)[len(cand) // 2]
+        out, last = [], max(ln['b'][3] for ln in cand)
+        for ln in sorted((ln for ln in plines if (ln['b'][1] + ln['b'][3]) / 2 > y), key=lambda ln: ln['b'][1]):
+            if ln['b'][1] > last + step:
+                break
+            if bx[0] - 12 <= (ln['b'][0] + ln['b'][2]) / 2 <= bx[2] + 12 and min(lefts) - 40 <= ln['b'][0] <= max(
+                    lefts) + 40:
+                out.append(ln)
+                last = max(last, ln['b'][3])
+        return out
+
     def emu_box(b):
         x, y, w, h = b
         return [g['ox'] + x * g['kx'], g['oy'] + y * g['ky'],
@@ -582,6 +610,7 @@ def build_elements(sl, g, plines):
                 if bx[0] - 12 <= (ln['b'][0] + ln['b'][2]) / 2 <= bx[2] + 12
                 and bx[1] - 12 <= (ln['b'][1] + ln['b'][3]) / 2 <= bx[3] + extra]
         cand.sort(key=lambda ln: (round(ln['b'][1] / 4), ln['b'][0]))
+        cand += overflow(cand, bx, bx[3] + extra)
         if s['kind'] == 'table' and s['rows']:
             m = match_units([r['text'] for r in s['rows']], cand)
             for r, mb in zip(s['rows'], m):
@@ -602,16 +631,23 @@ def build_elements(sl, g, plines):
             if s['title'] or len(texts) == 1:
                 mb = match_units([' '.join(texts)], cand)[0]
                 els.append({'kind': 'title' if s['title'] else 'text', 'text': ' '.join(texts),
-                             'box': mb or bx, 'level': 0, **formula(s['pars'])})
+                             'box': mb or bx, 'level': 0, **formula(s['pars']),
+                             **({} if mb else {'unseen': (s['sid'], bx)})})
             else:
-                m = fill_gaps(match_units(texts, cand), bx)
-                for p, mb in zip(s['pars'], m):
-                    els.append({'kind': 'par', 'text': p['text'], 'box': mb, 'level': p['level'], **formula([p])})
+                m = match_units(texts, cand)
+                last = max((i for i, b in enumerate(m) if b), default=-1)
+                line = min((b[3] - b[1] for b in m if b), default=0)
+                for i, (p, mb) in enumerate(zip(s['pars'], fill_gaps(m, bx))):
+                    if i > last >= 0 and mb[1] >= g['oy'] + g['sh'] - 1.5 * line:
+                        continue             # its text runs out of the slide below: not to be seen, not to be shown
+                    els.append({'kind': 'par', 'text': p['text'], 'box': mb, 'level': p['level'], **formula([p]),
+                                **({} if last >= 0 else {'unseen': (s['sid'], bx)})})
         elif s['kind'] in ('picture', 'chart', 'graphic', 'group', 'table'):
             e = {'kind': s['kind'], 'text': (s['descr'] or s['name'])[:300], 'box': bx}
             if s.get('parts'):
                 e['parts'] = [clip(emu_box(b)) for b in s['parts']]
             els.append(e)
+    els = place_unseen(els, png, g)
     out = []
     for e in els:
         e['box'] = [round(v, 1) for v in clip(e['box'])]
@@ -623,6 +659,82 @@ def build_elements(sl, g, plines):
     for i, e in enumerate(out, 1):
         e['n'] = i
     return out
+
+
+def ink_bands(png, box, g, masks):
+    """The lines of something the PDF has no text of - a picture of a text (PowerPoint keeps one of a text box with
+    an equation, and LibreOffice shows that), Fontwork - as the rendered slide png shows them in box (pixels of the
+    video): runs of rows with ink, colors other than the background, the boxes masks left out -> [[x0, y0, x1, y1]]
+    top to bottom."""
+    from PIL import Image, ImageChops, ImageDraw
+    x0, y0 = max(0, int(box[0] - g['ox'])), max(0, int(box[1] - g['oy']))
+    x1, y1 = min(g['sw'], int(box[2] - g['ox'])), min(g['sh'], int(box[3] - g['oy']))
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return []
+    with Image.open(png) as im:
+        im = im.convert('RGB').crop((x0, y0, x1, y1))
+    w, h = im.size
+    small = im.resize((max(1, w // 8), max(1, h // 8)), Image.BOX)
+    bg = max(small.getcolors(small.width * small.height), key=lambda c: c[0])[1]
+    ch = ImageChops.difference(im, Image.new('RGB', im.size, bg)).split()
+    ink = ImageChops.add(ImageChops.add(ch[0], ch[1]), ch[2]).point(lambda v: 255 if v > 60 else 0)
+    d = ImageDraw.Draw(ink)
+    for m in masks:
+        d.rectangle((m[0] - g['ox'] - x0, m[1] - g['oy'] - y0, m[2] - g['ox'] - x0, m[3] - g['oy'] - y0), fill=0)
+    rows = ink.convert('F').resize((1, h), Image.BOX).load()
+    runs, start = [], None
+    for y in range(h + 1):
+        if y < h and rows[0, y] > 0.5:
+            start = y if start is None else start
+        elif start is not None:
+            if runs and start - runs[-1][1] <= 2:
+                runs[-1][1] = y
+            else:
+                runs.append([start, y])
+            start = None
+    out = []
+    for a, b in runs:
+        bb = ink.crop((0, a, w, b)).getbbox()
+        if bb and b - a >= 3:
+            out.append([x0 + bb[0] + g['ox'], y0 + a + g['oy'], x0 + bb[2] + g['ox'], y0 + b + g['oy']])
+    return out
+
+
+def place_unseen(els, png, g):
+    """Elements whose text the PDF does not have (flagged unseen: shape id, shape box), placed where the rendered
+    slide png shows ink in the shape's box (ink_bands), the other elements left out: the paragraphs of a shape split
+    at the widest gaps between its lines if these are clearly wider than the others, else the shape as one element,
+    as wide and high as its ink; without png as they are."""
+    if png is None or not any('unseen' in e for e in els):
+        return [{k: v for k, v in e.items() if k != 'unseen'} for e in els]
+    masks = [e['box'] for e in els if 'unseen' not in e
+             and (e['box'][2] - e['box'][0]) * (e['box'][3] - e['box'][1]) < 0.5 * g['sw'] * g['sh']]
+    out, done = [], set()
+    for e in els:
+        if 'unseen' not in e:
+            out.append(e)
+            continue
+        sid, bx = e['unseen']
+        if sid in done:
+            continue
+        done.add(sid)
+        group = [x for x in els if x.get('unseen', (None,))[0] == sid]
+        bands = ink_bands(png, bx, g, masks)
+
+        def gap(i):
+            return bands[i][1] - bands[i - 1][3]
+        cut = sorted(range(1, len(bands)), key=gap, reverse=True)[:len(group) - 1]
+        rest = [i for i in range(1, len(bands)) if i not in cut]
+        if 1 < len(group) <= len(bands) and (not rest or min(map(gap, cut)) > 1.25 * max(map(gap, rest))):
+            edges = [0, *sorted(cut), len(bands)]
+            for x, a, b in zip(group, edges, edges[1:]):
+                out.append({**x, 'box': ubox(bands[a:b])})
+        elif len(group) == 1:
+            out.append({**e, 'box': ubox(bands) if bands else bx})
+        else:                                # the shape as one element
+            out.append({'kind': 'text', 'text': ' '.join(x['text'] for x in group), 'box': ubox(bands) if bands else bx,
+                        'level': 0, **({'formula': True} if all(x.get('formula') for x in group) else {})})
+    return [{k: v for k, v in e.items() if k != 'unseen'} for e in out]
 
 
 DIAGRAMS = ('picture', 'chart', 'graphic', 'group')
@@ -674,10 +786,11 @@ def image_parts(png, box, g):
     border = [px[i, j] for i in range(sw) for j in (0, sh - 1)] + [px[i, j] for j in range(sh) for i in (0, sw - 1)]
     bg = max(set(c[:3] for c in border), key=border.count)
     mask = Image.new('L', (sw, sh))
-    mask.putdata([255 if sum(abs(a - b) for a, b in zip(c, bg)) > 60 else 0 for c in im.getdata()])
+    raw = im.tobytes()                       # RGB, pixel by pixel (getdata is going away in Pillow)
+    mask.putdata([255 if sum(abs(a - b) for a, b in zip(raw[i:i + 3], bg)) > 60 else 0 for i in range(0, len(raw), 3)])
 
     def blobs(m):
-        d = list(m.getdata())
+        d = m.tobytes()
         seen, found = bytearray(sw * sh), []
         for i0 in range(sw * sh):
             if not d[i0] or seen[i0]:
@@ -1388,7 +1501,7 @@ def text_start(e, plines, sw):
     width sw, if its first words make most of the line, or without the words."""
     x0, y0, x1, y1 = e['box']
     own = sorted((ln for ln in plines if x0 - 2 <= (ln['b'][0] + ln['b'][2]) / 2 <= x1 + 2
-                  and y0 - 2 <= (ln['b'][1] + ln['b'][3]) / 2 <= y1 + 2), key=lambda ln: ln['b'][1])
+                  and ln['b'][1] >= y0 - 4 and ln['b'][3] <= y1 + 4), key=lambda ln: ln['b'][1])
     first = [ln for ln in own if (ln['b'][1] + ln['b'][3]) / 2 <= own[0]['b'][3]]   # all cells of a table row
     words = sorted((w for ln in first for w in ln.get('w', ()) if any(c.isalnum() for c in w[4])),
                    key=lambda w: w[0])
@@ -2281,7 +2394,7 @@ def avatar_keyer(pieces, screen, work):
     else:                                    # the person: as it starts, and what is joined to it near it in any frame
         region = ImageChops.multiply(region, widen(core, h / 12))
         px = region.load()
-        for i, v in enumerate(core.getdata()):
+        for i, v in enumerate(core.tobytes()):
             if v and px[i % w, i // w] == 255:
                 ImageDraw.floodfill(region, (i % w, i // w), 128)
         region = region.point(lambda v: 255 if v == 128 else 0)
@@ -2677,7 +2790,7 @@ def run_deck():
     for sl, pi in pairs:
         plines = [{'b': px(ln['b']), 'n': norm(ln['raw']), 'raw': ln['raw'],
                    'w': [px(w) + w[4:] for w in ln['w']]} for ln in pages[pi]['lines']]
-        els = build_elements(sl, g, plines)
+        els = build_elements(sl, g, plines, pngs[pi])
         if E('STYLE', 'box') in DOT_STYLES:
             add_image_parts(els, pngs[pi], g)
         som = None
