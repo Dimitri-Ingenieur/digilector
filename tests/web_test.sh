@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Test of the web interface without GPU or network: digilector_web.py against a fake audilekt
 # (tests/fake_speech_server.py with the voices test and anna), a fake ComfyUI (tests/fake_comfy_server.py)
 # and without LLM (keyword matching). Connections the browser drops, uploads, checks of the settings,

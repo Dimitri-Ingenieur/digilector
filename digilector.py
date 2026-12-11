@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """digilector - End the silence of the slides.
 
 Turns a PowerPoint deck plus speaker notes into a narrated lecture video: every slide is

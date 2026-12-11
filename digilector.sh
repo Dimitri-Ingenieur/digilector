@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # digilector - End the silence of the slides.
 # Wrapper with defaults for a local, offline setup: the voice comes from audilekt (Drama 3). If
 # audilekt is not running yet (e.g. as a systemd service), it is started for the TTS stage only.

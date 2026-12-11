@@ -1,4 +1,5 @@
 <!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <html lang="de">
 <head>
 <meta charset="utf-8">
@@ -20,6 +21,7 @@
 }
 *,*::before,*::after{box-sizing:border-box}
 [hidden]{display:none!important}
+footer{margin:2rem 1rem 1.5rem;text-align:center;opacity:.7}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--field);color:var(--ink);font:400 1.0625rem/1.5 var(--text)}
 main{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"head" "add" "jobs" "status";
@@ -206,6 +208,7 @@ dialog .row button.primary{background:var(--slab);color:var(--on-slab);border-co
   </section>
   <p id="status" aria-live="polite"></p>
 </main>
+<footer class="small"><a href="https://github.com/Dimitri-Ingenieur/digilector">Quellcode</a> · AGPL-3.0</footer>
 <dialog id="animate" aria-labelledby="animateTitle">
   <form method="dialog">
     <h2 id="animateTitle">Avatar animieren</h2>

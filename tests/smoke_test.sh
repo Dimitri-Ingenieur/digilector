@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Smoke test without GPU or servers: builds the demo deck, renders it with dummy audio and
 # keyword matching, and checks that audio and video have the same length.
 #   tests/smoke_test.sh [output_dir]

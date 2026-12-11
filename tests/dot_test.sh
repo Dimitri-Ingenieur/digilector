@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Test of the laser dot (STYLE=dot) without GPU or servers (dummy speech, keyword matching): a small deck
 # with a schema of labeled boxes, a slide that names nothing, a list of short entries, a chart whose legend
 # the narration names (text of a vector graphic, as the PDF has it), and a list of long entries with a formula

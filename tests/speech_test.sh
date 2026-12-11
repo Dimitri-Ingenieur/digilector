@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Test of the speech client without GPU or network: digilector against a fake audilekt
 # (tests/fake_speech_server.py) and a fake LLM (tests/fake_llm_server.py). Builds the demo deck,
 # speaker text from its own notes file (one sentence contains WARNME, which the fake flags).

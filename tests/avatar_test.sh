@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Test of the photo avatar without GPU or network: digilector against a fake audilekt
 # (tests/fake_speech_server.py) and a fake ComfyUI (tests/fake_comfy_server.py), which fills the lower
 # half of the photo with another color for every prompt. Pieces, uploads, the order of the VRAM

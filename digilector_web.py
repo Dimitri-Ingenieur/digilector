@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """digilector web - the browser front end: upload a deck, choose the settings, download the video.
 
   ./digilector.sh --web          settings from digilector.env, like on the command line

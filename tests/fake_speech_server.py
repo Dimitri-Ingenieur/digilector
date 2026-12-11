@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Fake audilekt for tests/speech_test.sh and tests/web_test.sh: standard library only, no model, no GPU.
 
   GET  /health             200 {"status": "healthy", "backend": "off"}

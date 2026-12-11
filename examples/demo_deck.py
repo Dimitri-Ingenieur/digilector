@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Build a small demo deck (demo.pptx) with speaker notes to try digilector.
 
     python3 examples/demo_deck.py

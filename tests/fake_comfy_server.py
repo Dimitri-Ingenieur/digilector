@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Fake ComfyUI for tests/avatar_test.sh and tests/web_test.sh: standard library and ffmpeg, no model, no GPU.
 
   GET  /system_stats       200

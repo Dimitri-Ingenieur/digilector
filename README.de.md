@@ -573,7 +573,13 @@ können gelöscht werden.
 
 ## Lizenz
 
-MIT, siehe [LICENSE](LICENSE). Modelle und Werkzeuge, die mit digilector genutzt werden, haben
+GNU Affero General Public License v3.0 oder neuer (AGPL-3.0-or-later), siehe [LICENSE](LICENSE): Du darfst
+digilector frei nutzen, untersuchen, ändern und weitergeben. Wer digilector weitergibt oder eine geänderte
+Fassung anderen über ein Netzwerk anbietet (etwa über die Weboberfläche), muss den Quellcode unter
+derselben Lizenz zugänglich machen. Versionen bis einschließlich Commit 1a3d626 (10. Dezember 2026) sind
+unter der MIT-Lizenz erschienen.
+
+Modelle und Werkzeuge, die mit digilector genutzt werden, haben
 eigene Lizenzen (Drama 3: [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE);
 LongCat-Video-Avatar: MIT; das Node-Paket LongCat Avatar Native, in ComfyUI installiert: GPL-3.0;
 MiniMax H3: [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE),

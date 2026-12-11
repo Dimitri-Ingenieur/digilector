@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The digilector authors
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Fake OpenAI-compatible LLM for tests/speech_test.sh: standard library only.
 
   GET  /v1/models            one model

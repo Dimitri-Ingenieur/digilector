@@ -554,7 +554,13 @@ deleted.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Models and tools used with digilector come with their own licenses
+GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later), see [LICENSE](LICENSE): you may use,
+study, change and share digilector freely. Whoever passes digilector on, or offers a changed version
+to others over a network (for example through the web interface), must make the source code
+available under the same license. Versions up to commit 1a3d626 (10 December 2026) were released
+under the MIT license.
+
+Models and tools used with digilector come with their own licenses
 (Drama 3: [Fish Audio Community License](https://huggingface.co/fishaudio/drama-3/blob/main/LICENSE);
 LongCat-Video-Avatar: MIT; the node pack LongCat Avatar Native, installed in ComfyUI: GPL-3.0;
 MiniMax H3: [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE),
